@@ -6,9 +6,10 @@
 # exact text, out left alone on an error, the coefficient buffers given back, the |m|·x limit accepted, and (M3 part
 # 1b-2) MieResult's JSON: its exact text, round trips, both of serde's forms, vectors of any length, the reasons, and
 # (M3 part 2b) ADR 0002 row 13: cross_section_from_efficiency rounded once. tests/golden/scattering.tsv pins every
-# function over its grid against Rust besides.
+# function over its grid against Rust besides, and tests/mie_data.cyr every coefficient of its long series.
 
 include "tests/lib.cyr"
+include "tests/mie_data.cyr"
 
 # |a − b| < tol.
 fn near(a: f64, b: f64, tol: f64): i64 {
@@ -523,6 +524,40 @@ fn cyrius_tests(): i64 {
     return 0;
 }
 
+# The digest of the coefficients of *r, (aₖ.re, aₖ.im, bₖ.re, bₖ.im) for each k: tests/parity.tcyr's _par_dg_step on
+# each word. Its shift brings a change of a sign bit down, so that two of them can't cancel.
+fn mie_digest(r: *BjMieResult): i64 {
+    var h = 0xcbf29ce484222325;
+    for (var k = 0; k < r.a_len; k = k + 1) {
+        for (var j = 0; j < 4; j = j + 1) {
+            var p = r.a;
+            if (j > 1) { p = r.b; }
+            var y = (h ^ load64(p + k * 16 + (j & 1) * 8)) * 0x100000001b3;
+            h = y ^ (y >>> 29);
+        }
+    }
+    return h;
+}
+
+# Every coefficient of the corpus's long series, by the reference model (tests/mie_data.cyr). A golden row samples 128
+# of them and folds the rest with plain FNV-1a, in which two changed signs cancel.
+fn cyrius_mie_long_series(): i64 {
+    test_group("cyrius_mie_long_series");
+    var r: BjMieResult = BjMieResult_new();
+    var bad = 0;
+    for (var k = 0; k < _T_MIE_N; k = k + 1) {
+        var x: f64 = _bj_from_bits(_T_MIE[5 * k]);
+        var re: f64 = _bj_from_bits(_T_MIE[5 * k + 1]);
+        var im: f64 = _bj_from_bits(_T_MIE[5 * k + 2]);
+        if (mie_ok(x, re, im, &r) != 1) { bad = bad + 1; }
+        if (r.a_len != _T_MIE[5 * k + 3] || r.b_len != r.a_len) { bad = bad + 1; }
+        if (mie_digest(&r) != _T_MIE[5 * k + 4]) { bad = bad + 1; }
+        BjMieResult_free(&r);
+    }
+    assert(_T_MIE_N > 0 && bad == 0, "every coefficient of the long series is the model's");
+    return 0;
+}
+
 # 1 when the builder sb holds exactly the C string want.
 fn built_is(sb, want): i64 {
     var s = str_builder_build(sb);
@@ -708,6 +743,7 @@ fn main(): i64 {
     rust_tests_b();
     rust_tests_c();
     cyrius_tests();
+    cyrius_mie_long_series();
     cyrius_row13();
     cyrius_row17();
     cyrius_rayleigh_row18();

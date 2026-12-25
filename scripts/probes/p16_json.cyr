@@ -1,8 +1,8 @@
-# p16 — bayan 1.11.1's JSON value tree and f64 printer against serde_json 1.0.154, as src/json.cyr relies on them
+# p16 — bayan 1.11.7's JSON value tree and f64 printer against serde_json 1.0.154, as src/json.cyr relies on them
 # (M1 part 4). For each document: `tag` and the f64 bits bayan_json_v_float reads, or `ERR` and bayan's message.
-# serde_json's readings, for comparison: `-0` is -0.0 (bayan: the integer 0, so the sign is lost); 2^63 and 2^64 are
-# numbers (bayan: refused); `1e400` is refused as out of range (bayan: +∞, no error); a raw control character in a
-# string is refused (bayan: taken); a lone surrogate escape in a value serde skips is taken (bayan: refused); a
+# serde_json's readings, which bayan's equal unless said: `-0` is -0.0; 2^63 is a number (tag 7, an
+# integer above i64's range); `1e400` is refused as out of range; a raw control character and invalid UTF-8 in a
+# string are refused; a lone surrogate escape in a value serde skips is taken (bayan: refused); a
 # repeated key in a value serde skips is taken (bayan: refused); nesting in a skipped value has no limit (bayan: 128).
 include "lib/syscalls.cyr"
 include "lib/string.cyr"
@@ -68,4 +68,4 @@ fn main() {
 }
 
 var r = main();
-syscall(60, 0);
+syscall(SYS_EXIT, 0);

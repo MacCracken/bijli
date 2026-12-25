@@ -476,7 +476,7 @@ fn main() {
 
     # The rule's zero products (M5 part 2d-3, src/crmath_edge.cyr): a product of nonzero factors that rounds to ±0 still
     # moves d + k·(a − b) when it is −0 on a +0 field, or exactly ±2^-1075 at 53 bits against an odd field below
-    # 2^-1021 (a tie at the 2^-1074 grid), in the packed scan and the scalar tail alike.
+    # 2^-1021 (a tie at the 2^-1074 grid), in a group of four cells and in a row's last ones alike.
     test_group("cyrius_cell_rule");
     var z1: f64 = _bj_from_bits(1);
     var z2: f64 = _bj_from_bits(2);

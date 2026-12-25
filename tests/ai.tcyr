@@ -105,12 +105,28 @@ fn head_end(p, n): i64 {
     return 0 - 1;
 }
 
+# A drip server's thread: accepts one connection and sends the byte at srv + 16's address, then one more every 20 ms,
+# load64(srv + 24) in all or until the client has gone: each read of the client's gets a byte in time, the answer never
+# ends.
+fn drip_run(srv) {
+    var at, c = sock_accept(load64(srv));
+    if (is_err_result(at) == 1) { return 0; }
+    for (var i = 0; i < load64(srv + 24); i = i + 1) {
+        var st, sv = sock_send(c, load64(srv + 16) + i, 1);
+        if (is_err_result(st) == 1) { break; }
+        sleep_ms(20);
+    }
+    sock_close(c);
+    sock_close(load64(srv));
+    return 0;
+}
+
 # The server thread: accepts one connection, reads the head and its body, answers, closes.
 fn srv_run(srv) {
     var at, c = sock_accept(load64(srv));
     if (is_err_result(at) == 1) { return 0; }
     var cap = 65536;
-    var req = alloc(cap);
+    var req = load64(srv + 32);
     var n = 0;
     while (n < cap) {
         var rt, got = sock_recv(c, req + n, cap - n);
@@ -120,7 +136,6 @@ fn srv_run(srv) {
         var he = head_end(req, n);
         if (he >= 0 && n >= he + content_length(req, he)) { break; }
     }
-    store64(srv + 32, req);
     store64(srv + 40, n);
     sock_send_all(c, load64(srv + 16), load64(srv + 24));
     sock_shutdown(c, 1);
@@ -130,7 +145,7 @@ fn srv_run(srv) {
 }
 
 # Starts a server answering `status` (a full status line) with the JSON body [body, body + blen): its thread, or 0.
-# Its base URL (`http://127.0.0.1:<port>`) goes to url.
+# Its base URL (`http://127.0.0.1:<port>`) goes to url. status 0 starts a drip server on the bytes at body instead.
 fn srv_start(srv, status, body, blen, url): i64 {
     var st, fd = tcp_socket();
     if (is_err_result(st) == 1) { return 0; }
@@ -145,6 +160,14 @@ fn srv_start(srv, status, body, blen, url): i64 {
     if (port == 0) { return 0; }
     var lt, lv = sock_listen(fd, 4);
     if (is_err_result(lt) == 1) { return 0; }
+    store64(srv, fd);
+    store64(srv + 8, port);
+    if (status == 0) {
+        # A drip server: the bytes at body, one at a time.
+        store64(srv + 16, body);
+        store64(srv + 24, blen);
+        return thread_create(&drip_run, srv);
+    }
     var resp = alloc(blen + 256);
     var t[24];
     _bj_tx_init(&t, resp, blen + 256);
@@ -154,11 +177,9 @@ fn srv_start(srv, status, body, blen, url): i64 {
     _bj_tx_cstr(&t, "\r\nconnection: close\r\n\r\n");
     var hn = _bj_tx_len(&t);
     memcpy(resp + hn, body, blen);
-    store64(srv, fd);
-    store64(srv + 8, port);
     store64(srv + 16, resp);
     store64(srv + 24, hn + blen);
-    store64(srv + 32, 0);
+    store64(srv + 32, alloc(65536));
     store64(srv + 40, 0);
     _bj_tx_init(url, url + 24, 40);
     _bj_tx_cstr(url, "http://127.0.0.1:");
@@ -480,6 +501,83 @@ fn main() {
       dlel < 5000, "a server that never answers: Transport within the deadline, not a hang");
     sock_close(dlfd);
     BjDaimonClient_free(&dlc);
+
+    test_group("cyrius_ai_exchange_bounds");
+    # The deadline bounds the exchange as a whole: a peer that sends a byte every 20 ms, so that no single read is ever
+    # late, is given up within it, in a response's head and in a TLS handshake (a record that announces 16,384 bytes).
+    var dr = alloc(200);
+    memset(dr, 97, 200);
+    memcpy(dr, "HTTP/1.1 200 OK\r\nx: ", 20);
+    var drth = srv_start(&srv, 0, dr, 200, &ub);
+    var drc: BjDaimonClient;
+    var drok = client_for(_bj_tx_ptr(&ub), "", 0, &drc);
+    drc.timeout_ms = 300;
+    _bj_tx_init(&it, &ib, 64);
+    var dr0 = clock_now_ms();
+    var drt, drv = drc.register_agent(&it);
+    var drel = clock_now_ms() - dr0;
+    thread_join(drth);
+    assert(drth != 0 && drok == 1 && is_err_result(drt) == 1 && drv == BJ_ERR_TRANSPORT && drel < 2000,
+      "a head that drips for 4 s: Transport within the 300 ms deadline");
+    BjDaimonClient_free(&drc);
+    memset(dr, 0, 200);
+    store8(dr, 22);
+    store8(dr + 1, 3);
+    store8(dr + 2, 3);
+    store8(dr + 3, 64);
+    drth = srv_start(&srv, 0, dr, 200, &ub);
+    var dsb[64];
+    var dst[24];
+    _bj_tx_init(&dst, &dsb, 64);
+    _bj_tx_cstr(&dst, "https://127.0.0.1:");
+    _bj_tx_i64(&dst, srv[1]);
+    drok = client_for(_bj_tx_ptr(&dst), "", 0, &drc);
+    drc.timeout_ms = 300;
+    dr0 = clock_now_ms();
+    var dst1, dsv = drc.register_agent(&it);
+    drel = clock_now_ms() - dr0;
+    thread_join(drth);
+    assert(drth != 0 && drok == 1 && is_err_result(dst1) == 1 && dsv == BJ_ERR_TRANSPORT && drel < 2000,
+      "a TLS handshake that drips for 4 s: the same");
+    BjDaimonClient_free(&drc);
+    # What an exchange leaves on the heaps. The one above was the process's first over TLS: its set-up, mostly the
+    # system's trust roots, stays on the bump heap for good, once (about 1.4 MB). A second one leaves nothing, and
+    # neither does one over http, its response's headers included. On the freelist, poison mode counts the live blocks:
+    # each is counted before the server starts, and after it and the client are gone.
+    var pm = fl_poison_active();
+    fl_poison_enable();
+    var lv0 = fl_live_count();
+    drth = srv_start(&srv, 0, dr, 200, &ub);
+    _bj_tx_init(&dst, &dsb, 64);
+    _bj_tx_cstr(&dst, "https://127.0.0.1:");
+    _bj_tx_i64(&dst, srv[1]);
+    drok = client_for(_bj_tx_ptr(&dst), "", 0, &drc);
+    drc.timeout_ms = 300;
+    var tb0 = alloc_used();
+    var tst, tsv = drc.register_agent(&it);
+    var tbg = alloc_used() - tb0;
+    thread_join(drth);
+    assert(drth != 0 && drok == 1 && is_err_result(tst) == 1 && tsv == BJ_ERR_TRANSPORT, "a second TLS exchange");
+    assert_eq(tbg, 0, "bytes it left on the bump heap");
+    BjDaimonClient_free(&drc);
+    assert_eq(fl_live_count() - lv0, 0, "and blocks on the freelist");
+    # An endpoint named localhost, the default's host, needs no DNS.
+    lv0 = fl_live_count();
+    var lhth = srv_start(&srv, "HTTP/1.1 201 Created", u1, strlen(u1), &ub);
+    _bj_tx_init(&dst, &dsb, 64);
+    _bj_tx_cstr(&dst, "http://localhost:");
+    _bj_tx_i64(&dst, srv[1]);
+    var lhok = client_for(_bj_tx_ptr(&dst), "", "s3cret", &drc);
+    _bj_tx_init(&it, &ib, 64);
+    var lh0 = alloc_used();
+    var lht, lhv = drc.register_agent(&it);
+    var lhg = alloc_used() - lh0;
+    thread_join(lhth);
+    assert(lhth != 0 && lhok == 1 && is_ok(lht) == 1 && text_is(_bj_tx_ptr(&it), "123") == 1, "http://localhost");
+    assert_eq(lhg, 0, "bytes left on the bump heap by an http exchange");
+    BjDaimonClient_free(&drc);
+    assert_eq(fl_live_count() - lv0, 0, "and blocks on the freelist");
+    if (pm == 0) { fl_poison_disable(); }
     return assert_summary();
 }
 

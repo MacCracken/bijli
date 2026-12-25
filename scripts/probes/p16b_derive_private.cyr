@@ -1,8 +1,7 @@
-# p16b — ⚠ `#derive(Serialize)` in two `private` files: the second fails to compile, because the derive's shared
-# helper `_cy_json_skipval` is emitted once, into the first derive's file, where `private` hides it. bijli's
-# BjComplex and BjFieldVector live in two private files (src/complex.cyr, src/field.cyr), so src/json.cyr writes
-# its codecs by hand (port plan D5's amendment). Expected: the build FAILS with
-# `'_cy_json_skipval' is private to its file`. With p16b_private_a.cyr's `private` line removed it builds.
+# p16b — `#derive(Serialize)` in two `private` files. Before cyrius 6.7.19 the second failed to compile
+# (`'_cy_json_skipval' is private to its file`: the derive's shared helper was emitted once, into the first derive's
+# file), one of the reasons src/json.cyr's codecs are written by hand (port plan D5's amendment; its header has the
+# others). Expected: `{"x":1.0,"y":2.0,"z":3.0}`.
 include "lib/syscalls.cyr"
 include "lib/string.cyr"
 include "lib/alloc.cyr"
@@ -29,4 +28,4 @@ fn main() {
 }
 
 var r = main();
-syscall(60, 0);
+syscall(SYS_EXIT, 0);

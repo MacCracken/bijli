@@ -96,10 +96,10 @@ CI runs every step but the last two: they replay the corpus on the oracle's libm
 runner doesn't have.
 
 `cyrius test` must be **warning-free**, with one recorded exception (the user's answer of 2026-11-17):
-`tests/ai.tcyr`, the only unit that includes sandhi, prints the stdlib's own warnings and nothing else:
-the static-data advisory (bijli and sandhi's stack pass the compiler's 128 KiB) on every target, and on PE
-six `syscall … not routed` warnings from `lib/dynlib.cyr` (674, 950) and `lib/fdlopen.cyr` (472, 530, 626,
-954). Any other line from it, or any warning from another unit, is a defect. The f64 type diagnostics
+`tests/ai.tcyr`, the only unit that includes sandhi, prints the static-data advisory (bijli and sandhi's
+stack pass the compiler's 128 KiB) with its hint on unused globals, and the hint that `lib/sandhi.cyr` is the
+toolchain's copy (it isn't in `[deps] stdlib` on purpose), on every target. Any other line from it, or any
+warning from another unit, is a defect. The f64 type diagnostics
 come only from the compiles that `test` and `build` drive, never from `cyrius lint`. Each one is a bug:
 - *integer arithmetic with an f64 right operand*
 - *f64 arithmetic with a non-f64 right operand*
@@ -157,7 +157,8 @@ and still exits 0.
 - **No Rust.** Never add a Rust file, a `cargo` step or a Rust toolchain (ADR 0003). New golden
   rows come from Python emitters in `scripts/oracle/`, their expected outputs from validate.py.
 - **Correct rounding is the accuracy target.** Every transcendental is correctly rounded and
-  target-independent (`src/crmath.cyr`). Class-C rows compare against the corrected oracle
+  target-independent: the stdlib's `ganita_f64_*_cr` through `src/mathx.cyr`, and `src/crmath*.cyr` for what
+  ganita doesn't have (sinh, cosh, the unbounded exponent). Class-C rows compare against the corrected oracle
   (MPFR), never against glibc's misroundings.
 - **One time convention: e^{+jωt}, IEEE handedness.** It is stated once, in `src/complex.cyr`'s
   header, and every module's doc points there.
@@ -171,8 +172,9 @@ and still exits 0.
 - **Enums.** Public enums have explicit, append-only numeric values that are never renumbered
   (the Cyrius form of `#[non_exhaustive]`).
 - **`#must_use` on all pure functions**, plus `#pure` where it applies.
-- **`#inline` on hot-path functions**, which applies only to functions of at most two
-  parameters (the compiler ignores it otherwise, with a warning).
+- **`#inline` on hot-path functions**, which applies to functions of at most six parameters and 64
+  tokens with no loop (the compiler ignores it otherwise, with a warning). Measure it: a small
+  function called with values already in memory can come out slower.
 - **Optional dependencies go in profiles.** The default `[lib]` bundle never pulls sandhi/TLS;
   the `ai` client lives in `[lib.ai]`.
 - **Logging on all operations**: sakshi, through the `_bj_warn` / `_bj_error` / `_bj_debug`
@@ -195,10 +197,8 @@ and still exits 0.
   - Never put hex in a `const`: it is an integer. Write `-x`, never `(0 - x)`, on an f64.
   - No exponent notation in literals: the lexer has none. Generated files write decimals.
   - Declare multi-returns `: (f64, f64)`. An undeclared `return (a, b)` gives untyped bindings.
-  - **A captured `f64` is an untyped word inside a closure**: rebind it as `var a2: f64 = a;`
-    in the body, or capture a struct with `f64` fields.
-  - **Never write `s.f = g(t.e)`** when `g` returns a struct (an open compiler defect): bind the
-    result to a local first.
+  - A closure's parameters are untyped words: rebind an f64 one as `var t2: f64 = t;` in the body. A
+    captured `f64` keeps its type (since cyrius 6.7.19; probes p3 and p6).
   - Use the canonical `ganita_f64_*` names, not the deprecated short aliases.
 - **Constants and tables are generated, never typed by hand.** Python in `scripts/oracle/` writes
   them (crtables.py), or they are frozen from Rust 1.2.0 and checked by validate.py (`constants.cyr`,

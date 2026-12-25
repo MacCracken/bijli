@@ -12,12 +12,12 @@ needs (its sidecar, `dist/bijli.deps`, names them; `cyrius deps` reads it):
 
 ```toml
 [deps]
-stdlib = ["syscalls", "string", "alloc", "str", "fmt", "io", "vec", "math", "ganita", "tagged", "result", "fnptr",
-          "freelist", "mmap", "atomic", "thread_local", "sakshi", "bayan"]
+stdlib = ["syscalls", "string", "alloc", "str", "fmt", "float_text", "io", "vec", "math", "ganita", "tagged", "result",
+          "fnptr", "freelist", "mmap", "atomic", "thread_local", "sakshi", "bayan"]
 
 [deps.bijli]
 git = "https://github.com/MacCracken/bijli.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/bijli.cyr"]
 ```
 

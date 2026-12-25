@@ -9,21 +9,20 @@
 # ADR 0002 rows 10–12, 36, 45). An EigenmodeResult's three vectors
 # share one count, so a document whose vectors differ in length is refused (row 36); a NonUniformGrid's axes have any
 # lengths. A usize (an SMatrix's or TouchstoneData's ports, a CpmlParams' thickness) is read from 0 to 2^63 − 1 (row
-# 36: bayan's tree keeps no exact integer past it) and written as Rust's whole u64.
+# 36: the words are i64, and a count past it fits no grid and no matrix) and written as Rust's whole u64.
 #
 # Writers append serde's document to a `str_builder`: the fields in Rust declaration order, no spaces, a Rust array
 # (`[f64; 3]`, a Jones matrix's `m: [[Complex; 2]; 2]`, a Mueller matrix's `m: [[f64; 4]; 4]`) as nested arrays row by
 # row, an inner Complex as its own object, a bool (BjResonatorStability's `is_stable`, 1 or 0) as `true` or `false`,
-# every f64 through bayan's printer (`bayan_f64_to_json`, the printer `#derive(Serialize)` uses): the shortest
-# round-trip digits, `null` for NaN and ±∞ as serde_json writes them; an f32 (a ChargePoint's) through fmtf's
-# `_bj_fmt_f32_json`, zmij's shortest f32 digits; a String (a field slice's component) with serde_json's escapes
-# (`\"`, `\\`, `\n`-style for five controls, `\u00xx` for the rest). The f64 notation is bayan's, not ryu's
-# (`10000000000000000.0` where serde_json writes `1e16`); each parses to the same bits, which is what the golden rows
-# compare (D5). The document is built on the stack (a BjMieResult's, whose two `Vec<Complex>` have any length, in one
-# fl_alloc block sized for the longest numbers) and appended in one grow, so a refused allocation leaves the builder as
-# it was and returns BJ_ERR_ALLOCATION (the builder's own grow would exit the process). Hand-written, not derived: on
-# cyrius 6.7.18 a `#derive(Serialize)` in a second `private` file fails to compile (the derive's shared helper is
-# private to the first one), and the derive would export its scanner decoders as bijli API (probe p16).
+# every f64 and f32 (a ChargePoint's) as serde_json writes it (the stdlib's fmt_float_serde_buf and fmt_f32_serde_buf):
+# the shortest round-trip digits, an exponent below 1e-5 and from 1e16 (`1e+16`; an f32 below 1e-6 and from 1e13),
+# `null` for NaN and ±∞; a String (a field slice's component) with serde_json's escapes (`\"`, `\\`, `\n`-style for
+# five controls, `\u00xx` for the rest). So a document is serde_json's byte for byte. The document is built on the
+# stack (a BjMieResult's, whose two `Vec<Complex>` have any length, in one fl_alloc block sized for the longest
+# numbers) and appended in one grow, so a refused allocation leaves the builder as it was and returns BJ_ERR_ALLOCATION
+# (the builder's own grow would exit the process). Hand-written, not derived: a `#derive(Serialize)` grows the builder
+# field by field, so a refused grow exits, writes the numbers in bayan's notation (probe p5b) and exports its scanner
+# decoders as bijli API (probe p16).
 #
 # Readers parse the text with bayan's value tree and apply serde's derive semantics:
 # - a struct reads from an object, by field name, or from an array, by position (serde's sequence form), which must
@@ -45,12 +44,10 @@
 #   would refuse (its z_R as given, not recomputed) and a ResonatorStability whose `is_stable` disagrees with its
 #   g₁g₂: Rust's fields are public, serde's derive calls no constructor, and the readers read back every document
 #   the writers write.
-# Where bayan reads the text otherwise than serde_json, one pass before bayan sees it puts that right: the integer
-# `-0` (an integer 0 in bayan's tree, so an f64 field would lose the sign; serde_json reads -0.0) and an integer
-# outside i64 (refused by bayan; a number to serde_json) each get `.0` appended, which bayan reads as a float,
-# correctly rounded; a raw control character in a string (taken by bayan; refused by serde_json and RFC 8259 §7) and
-# bytes that are not UTF-8 in a string (which a Rust `&str` can't hold) refuse the document. A document with no such
-# integer is parsed in place.
+# bayan reads every number as serde_json does: `-0` is −0.0, and an integer past u64::MAX is the nearest double. A
+# number past the largest double is kept as ±∞ (JSON_OPT_KEEP_OUT_OF_RANGE), so it refuses the document only where a
+# field takes it, as in serde_json. bayan refuses a raw control character in a string (RFC 8259 §7) and bytes that are
+# not UTF-8 (which a Rust `&str` can't hold), as serde_json does.
 #
 # A failed read fills the calling thread's last-error record: BJ_ERR_DESERIALIZE, Display
 # `deserialization failed: <reason>`, with serde's wording where it applies (`missing field `y``) and bayan's for a
@@ -71,9 +68,9 @@ public fn _bj_jw_cstr(buf, n, s): i64 {
     return n + k;
 }
 
-# Appends the f64 with bits x in bayan's JSON form (at most 25 bytes; `null` for NaN and ±∞); the new length.
-fn _bj_jw_f64(buf, n, x): i64 {
-    return n + bayan_f64_to_json(x, buf + n);
+# Appends the f64 x as serde_json 1.0.154 writes one (at most 24 bytes; `null` for NaN and ±∞); the new length.
+public fn _bj_jw_f64(buf, n, x): i64 {
+    return n + fmt_float_serde_buf(x, buf + n);
 }
 
 # Appends `[a,b,c]` for the three f64 at p; the new length.
@@ -255,7 +252,7 @@ public fn BjMuellerMatrix_to_json(m: *BjMuellerMatrix, sb): Result {
 
 # Appends `{"q_sca":..,"q_ext":..,"q_abs":..,"g":..,"a":[<Complex>,..],"b":[<Complex>,..]}` to the builder sb, each
 # coefficient a Complex object: Ok(0), or Err(BJ_ERR_ALLOCATION) with sb as it was. The document is built in one
-# fl_alloc block of 160 + 64 bytes a coefficient (an f64 is at most 25 bytes, a Complex with its comma at most 64).
+# fl_alloc block of 160 + 64 bytes a coefficient (an f64 is at most 24 bytes, a Complex with its comma at most 62).
 # Mirrors `serde_json::to_string(&r)` for `scattering::MieResult`.
 #must_use
 public fn BjMieResult_to_json(r: *BjMieResult, sb): Result {
@@ -565,128 +562,7 @@ public fn _bj_jr_close(rg): i64 {
 
 # ── the document ────────────────────────────────────────────────────────────────────
 
-# 1 when the integer token [p, p + n), its digits from offset ds, is one bayan reads otherwise than serde_json: `-0`,
-# or a magnitude outside i64 (more than 19 digits, or 19 above i64's bound; leading zeros, which both refuse, count
-# as digits).
-#must_use
-fn _bj_jr_int_odd(p, n, ds): i64 {
-    if (n == 2 && load8(p) == 45 && load8(p + 1) == 48) { return 1; }
-    var digits = n - ds;
-    if (digits < 19) { return 0; }
-    if (digits > 19) { return 1; }
-    var bound = "9223372036854775807";
-    if (ds == 1) { bound = "9223372036854775808"; }
-    for (var k = 0; k < 19; k = k + 1) {
-        var d = load8(p + ds + k);
-        var b = load8(bound + k);
-        if (d < b) { return 0; }
-        if (d > b) { return 1; }
-    }
-    return 0;
-}
-
-# The length of the well-formed UTF-8 sequence (RFC 3629: no overlong form, no surrogate, nothing past U+10FFFF) at
-# p, whose first byte is 0x80 or above and which has n bytes left, or 0.
-#must_use
-fn _bj_jr_utf8(p, n): i64 {
-    var b0 = load8(p);
-    var need = 0;
-    var lo = 128;
-    var hi = 191;
-    if (b0 >= 194 && b0 <= 223) { need = 1; }
-    elif (b0 == 224) {
-        need = 2;
-        lo = 160;
-    } elif (b0 >= 225 && b0 <= 236) { need = 2; }
-    elif (b0 == 237) {
-        need = 2;
-        hi = 159;
-    } elif (b0 >= 238 && b0 <= 239) { need = 2; }
-    elif (b0 == 240) {
-        need = 3;
-        lo = 144;
-    } elif (b0 >= 241 && b0 <= 243) { need = 3; }
-    elif (b0 == 244) {
-        need = 3;
-        hi = 143;
-    } else { return 0; }
-    if (need >= n) { return 0; }
-    var b1 = load8(p + 1);
-    if (b1 < lo || b1 > hi) { return 0; }
-    for (var k = 2; k <= need; k = k + 1) {
-        var b = load8(p + k);
-        if (b < 128 || b > 191) { return 0; }
-    }
-    return need + 1;
-}
-
-# Notes the defect `msg` at byte `pos` in flaw[0..2] (its offset, its message), unless an earlier one is noted.
-fn _bj_jr_flaw(flaw, pos, msg) {
-    if (load64(flaw) < 0) {
-        store64(flaw, pos);
-        store64(flaw + 8, msg);
-    }
-    return 0;
-}
-
-# One read-only pass over the JSON text [buf, buf + len) for what bayan's tree reads otherwise than serde_json:
-# - the integer tokens outside strings that _bj_jr_int_odd names: their count is returned, and when `ends` is not 0
-#   each one's end offset goes to ends[0..] (a number with a fraction or an exponent is bayan's to read as it is);
-# - inside strings, a raw control character (U+0000..U+001F, which RFC 8259 §7 and serde_json refuse and bayan
-#   takes) or bytes that are not UTF-8 (which a Rust `&str` can't hold): the first is noted in flaw[0..2].
-# On a malformed document the pass may misread where strings are, but `.0` after a run of digits can't make a
-# malformed document well formed, and bayan's own error comes first when it is earlier in the text.
-fn _bj_jr_scan(buf, len, ends, flaw): i64 {
-    var count = 0;
-    var i = 0;
-    while (i < len) {
-        var c = load8(buf + i);
-        if (c == 34) {
-            i = i + 1;
-            while (i < len) {
-                var d = load8(buf + i);
-                if (d == 34) { break; }
-                if (d == 92) { i = i + 2; }
-                elif (d < 32) {
-                    _bj_jr_flaw(flaw, i, "a control character (U+0000..U+001F) in a string");
-                    i = i + 1;
-                } elif (d < 128) { i = i + 1; }
-                else {
-                    var u = _bj_jr_utf8(buf + i, len - i);
-                    if (u == 0) {
-                        _bj_jr_flaw(flaw, i, "invalid UTF-8 in a string");
-                        u = 1;
-                    }
-                    i = i + u;
-                }
-            }
-            i = i + 1;
-        } elif (c == 45 || (c >= 48 && c <= 57)) {
-            var s = i;
-            if (c == 45) { i = i + 1; }
-            var ds = i - s;
-            while (i < len && load8(buf + i) >= 48 && load8(buf + i) <= 57) { i = i + 1; }
-            var e = i;
-            var g = 0;
-            if (i < len) { g = load8(buf + i); }
-            if (g == 46 || g == 101 || g == 69) {
-                while (i < len) {
-                    var h = load8(buf + i);
-                    if ((h >= 48 && h <= 57) || h == 46 || h == 101 || h == 69 || h == 43 || h == 45) { i = i + 1; }
-                    else { break; }
-                }
-            } elif (e > s + ds && _bj_jr_int_odd(buf + s, e - s, ds) == 1) {
-                if (ends != 0) { store64(ends + count * 8, e); }
-                count = count + 1;
-            }
-        } else {
-            i = i + 1;
-        }
-    }
-    return count;
-}
-
-# Records a syntax error: bayan's message at byte `pos` of the caller's text. Returns BJ_ERR_DESERIALIZE.
+# Records a syntax error: bayan's message at byte `pos` of the text. Returns BJ_ERR_DESERIALIZE.
 fn _bj_jr_syntax(msg, pos): i64 {
     var t = _bj_err_reason(BJ_ERR_DESERIALIZE);
     _bj_tx_cstr(t, msg);
@@ -696,70 +572,22 @@ fn _bj_jr_syntax(msg, pos): i64 {
 }
 
 # The value tree of the JSON text [buf, buf + len), on the region whose allocator is `a`, or 0 with the error
-# recorded (BJ_ERR_DESERIALIZE; BJ_ERR_ALLOCATION when the region can't grow). Of a string defect the scan noted and
-# bayan's own error, the earlier in the text is reported.
+# recorded (BJ_ERR_DESERIALIZE; BJ_ERR_ALLOCATION when the region can't grow).
 public fn _bj_jr_doc(a, buf, len): i64 {
     if (buf == 0 || len < 0) {
         _bj_jr_syntax("no document", 0);
         return 0;
     }
-    var flaw: i64[2];
-    flaw[0] = 0 - 1;
-    flaw[1] = 0;
-    var text = buf;
-    var tlen = len;
-    var ends = 0;
-    var odd = _bj_jr_scan(buf, len, 0, &flaw);
-    if (odd > 0) {
-        ends = alloc_via(a, odd * 8);
-        tlen = len + odd * 2;
-        text = alloc_via(a, tlen);
-        if (ends == 0 || text == 0) {
-            var t = _bj_err_reason(BJ_ERR_ALLOCATION);
-            _bj_tx_cstr(t, "the JSON reader's decode region can't grow");
-            return 0;
-        }
-        _bj_jr_scan(buf, len, ends, &flaw);
-        var from = 0;
-        var to = 0;
-        for (var k = 0; k < odd; k = k + 1) {
-            var e = load64(ends + k * 8);
-            memcpy(text + to, buf + from, e - from);
-            to = to + e - from;
-            store8(text + to, 46);
-            store8(text + to + 1, 48);
-            to = to + 2;
-            from = e;
-        }
-        memcpy(text + to, buf + from, len - from);
-    }
     var ps[48];
-    var v = bayan_json_v_parse_ctx_a(a, &ps, text, tlen);
-    if (v != 0) {
-        if (flaw[0] < 0) { return v; }
-        _bj_jr_syntax(flaw[1], flaw[0]);
-        return 0;
-    }
+    var v = bayan_json_v_parse_opts_a(a, &ps, buf, len, JSON_OPT_KEEP_OUT_OF_RANGE, 0);
+    if (v != 0) { return v; }
     var msg = bayan_json_state_error(&ps);
-    var pos = bayan_json_state_error_pos(&ps);
-    # A position in the rewritten text, back in the caller's: two bytes fewer for each `.0` before it.
-    if (odd > 0) {
-        var shift = 0;
-        for (var j = 0; j < odd; j = j + 1) {
-            if (load64(ends + j * 8) + shift + 2 <= pos) { shift = shift + 2; }
-        }
-        pos = pos - shift;
-    }
     if (_bj_jr_starts(msg, "out of memory") == 1) {
-        var t2 = _bj_err_reason(BJ_ERR_ALLOCATION);
-        _bj_tx_cstr(t2, "the JSON reader's decode region can't grow");
+        var t = _bj_err_reason(BJ_ERR_ALLOCATION);
+        _bj_tx_cstr(t, "the JSON reader's decode region can't grow");
         return 0;
     }
-    if (flaw[0] >= 0 && flaw[0] < pos) {
-        _bj_jr_syntax(flaw[1], flaw[0]);
-        return 0;
-    }
-    _bj_jr_syntax(msg, pos);
+    _bj_jr_syntax(msg, bayan_json_state_error_pos(&ps));
     return 0;
 }
 
@@ -782,7 +610,7 @@ public fn _bj_jr_kind(v): i64 {
     var tag = bayan_json_v_tag(v);
     if (tag == JTAG_NULL) { return "null"; }
     if (tag == JTAG_BOOL) { return "boolean"; }
-    if (tag == JTAG_INT) { return "integer"; }
+    if (tag == JTAG_INT || tag == JTAG_UINT) { return "integer"; }
     if (tag == JTAG_FLOAT) { return "floating point"; }
     if (tag == JTAG_STR) { return "string"; }
     if (tag == JTAG_ARR) { return "sequence"; }
@@ -818,11 +646,18 @@ fn _bj_jr_missing(name): i64 {
     return BJ_ERR_DESERIALIZE;
 }
 
+# 1 when node v is a JSON number.
+#must_use
+fn _bj_jr_is_num(v): i64 {
+    var tag = bayan_json_v_tag(v);
+    if (tag == JTAG_INT || tag == JTAG_FLOAT || tag == JTAG_UINT) { return 1; }
+    return 0;
+}
+
 # Node v as an f64 into *out: 0, or BJ_ERR_DESERIALIZE recorded. An integer converts to the nearest f64 (exact below
 # 2^53, as serde's `n as f64`); a float is bayan's correctly rounded parse, refused when it overflowed.
 fn _bj_jr_f64(v, out): i64 {
-    var tag = bayan_json_v_tag(v);
-    if (tag != JTAG_INT && tag != JTAG_FLOAT) { return _bj_jr_type(v, "f64"); }
+    if (_bj_jr_is_num(v) == 0) { return _bj_jr_type(v, "f64"); }
     var bits = bayan_json_v_float(v);
     if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
         var t = _bj_err_reason(BJ_ERR_DESERIALIZE);
@@ -1212,7 +1047,7 @@ public fn BjMuellerMatrix_from_json(buf, len, out: *BjMuellerMatrix): Result {
 # `serde_json::from_str::<MieResult>`.
 #must_use
 public fn BjMieResult_from_json(buf, len, out: *BjMieResult): Result {
-    _bj_zero(out, sizeof(BjMieResult));
+    memset(out, 0, sizeof(BjMieResult));
     var w: i64[8];
     w[4] = 0;
     w[5] = 0;
@@ -1268,9 +1103,16 @@ public fn BjResonatorStability_from_json(buf, len, out: *BjResonatorStability): 
 # ── rf's three types (M4 part 1d) ───────────────────────────────────────────────────────────────────────────────
 
 # Node v as a usize into *out: an integer node, 0 or above. serde reads an integer of ASCII digits up to u64::MAX; the
-# port's word is an i64, so a count past 2^63 − 1 (a float node after the pre-pass) is refused with a float, which no
-# matrix could hold (ADR 0002 row 36). 0, or BJ_ERR_DESERIALIZE recorded.
+# port's word is an i64, so a count past 2^63 − 1, which no matrix could hold, is refused (ADR 0002 row 36). 0, or
+# BJ_ERR_DESERIALIZE recorded.
 fn _bj_jr_usize(v, out): i64 {
+    if (bayan_json_v_tag(v) == JTAG_UINT) {
+        var u = _bj_err_reason(BJ_ERR_DESERIALIZE);
+        _bj_tx_cstr(u, "invalid value: integer `");
+        _bj_tx_u64(u, bayan_json_v_uint(v));
+        _bj_tx_cstr(u, "`, expected a usize below 2^63 (ADR 0002 row 36)");
+        return BJ_ERR_DESERIALIZE;
+    }
     if (bayan_json_v_tag(v) != JTAG_INT) { return _bj_jr_type(v, "usize"); }
     var x = bayan_json_v_int(v);
     if (x < 0) {
@@ -1442,7 +1284,7 @@ fn _bj_jr_ts_data(v, w): i64 {
 # no matrix holds, is refused). Give the matrix back with BjSMatrix_free. Mirrors `serde_json::from_str::<SMatrix>`.
 #must_use
 public fn BjSMatrix_from_json(buf, len, out: *BjSMatrix): Result {
-    _bj_zero(out, sizeof(BjSMatrix));
+    memset(out, 0, sizeof(BjSMatrix));
     var m: BjSMatrix;
     var code = _bj_jr_read(buf, len, &_bj_jr_smatrix, &m);
     if (code != 0) { return Err(code); }
@@ -1470,7 +1312,7 @@ public fn BjTouchstoneFormat_from_json(buf, len, out: *i64): Result {
 # with BjTouchstoneData_free. Mirrors `serde_json::from_str::<TouchstoneData>`.
 #must_use
 public fn BjTouchstoneData_from_json(buf, len, out: *BjTouchstoneData): Result {
-    _bj_zero(out, sizeof(BjTouchstoneData));
+    memset(out, 0, sizeof(BjTouchstoneData));
     var d: BjTouchstoneData;
     var code = _bj_jr_read(buf, len, &_bj_jr_ts_data, &d);
     if (code != 0) { return Err(code); }
@@ -1796,7 +1638,7 @@ public fn BjDebyeMaterial_from_json(buf, len, out: *BjDebyeMaterial): Result {
 # grid validate refuses too). Give it back with BjNonUniformGrid_free. Mirrors `serde_json::from_str::<NonUniformGrid>`.
 #must_use
 public fn BjNonUniformGrid_from_json(buf, len, out: *BjNonUniformGrid): Result {
-    _bj_zero(out, sizeof(BjNonUniformGrid));
+    memset(out, 0, sizeof(BjNonUniformGrid));
     var g: BjNonUniformGrid;
     g.block = 0;
     g.nx = 0;
@@ -1816,7 +1658,7 @@ public fn BjNonUniformGrid_from_json(buf, len, out: *BjNonUniformGrid): Result {
 # where serde reads any. Give it back with BjEigenmodeResult_free. Mirrors `serde_json::from_str::<EigenmodeResult>`.
 #must_use
 public fn BjEigenmodeResult_from_json(buf, len, out: *BjEigenmodeResult): Result {
-    _bj_zero(out, sizeof(BjEigenmodeResult));
+    memset(out, 0, sizeof(BjEigenmodeResult));
     var r: BjEigenmodeResult;
     r.frequencies = 0;
     r.count = 0;
@@ -1875,8 +1717,7 @@ public fn BjMode2d_to_json(mode, sb): Result {
 }
 
 # A CpmlParams node into the BjCpmlParams at w: `thickness` a usize (_bj_jr_usize: an integer from 0 to 2^63 − 1,
-# since bayan's tree keeps no exact integer past it, ADR 0002 row 36), the four f64 as written. 0, or
-# BJ_ERR_DESERIALIZE recorded.
+# ADR 0002 row 36), the four f64 as written. 0, or BJ_ERR_DESERIALIZE recorded.
 fn _bj_jr_cpml_params(v, w): i64 {
     var form = _bj_jr_form(v, 5, "struct CpmlParams");
     if (form == 0) { return BJ_ERR_DESERIALIZE; }
@@ -2003,13 +1844,10 @@ public fn _bj_jw_str(buf, n, s, k): i64 {
     return m + 1;
 }
 
-# Appends the f32 x (widened to f64, which is exact) as serde_json writes an f32 (_bj_fmt_f32_json: at most 17 bytes,
-# with 32 bytes of room needed at buf + n); the new length.
-fn _bj_jw_f32(buf, n, x: f64): i64 {
-    var t[24];
-    _bj_tx_init(&t, buf + n, 32);
-    _bj_fmt_f32_json(&t, x);
-    return n + _bj_tx_len(&t);
+# Appends the f32 x (widened to f64, which is exact) as serde_json 1.0.154 writes an f32 (at most 16 bytes); the new
+# length.
+public fn _bj_jw_f32(buf, n, x: f64): i64 {
+    return n + fmt_f32_serde_buf(f32_from(x), buf + n);
 }
 
 # Appends `[a,b]` (k = 2) or `[a,b,c]` (k = 3) for the k words at p, as unsigned integers (Rust's usize); the new
@@ -2087,9 +1925,9 @@ public fn _bj_jw_put_free(sb, buf, n): Result {
 #must_use
 fn _bj_jw_slice(sb, values, nv, dims: *i64, org: *i64, nd, spacing, comp, nc, step): Result {
     if (_bj_jw_count_ok(nv) == 0 || _bj_jw_count_ok(nc) == 0) { return Err(_bj_jw_nobuf()); }
-    # At their longest a float is 25 bytes (bayan's positional form, -0.0000012345678901234567) and a usize 20 digits:
-    # a volume's fixed fields and the NUL take 258 bytes, its values 26 a value plus 1 (2 when empty), a component byte
-    # 6 (\u00XX). 264 covers both cases.
+    # A float counts 25 bytes here, one past its longest (-1.2345678901234567e-100), and a usize 20 digits: a volume's
+    # fixed fields and the NUL take 258 bytes, its values 26 a value plus 1 (2 when empty), a component byte 6
+    # (\u00XX). 264 covers both cases.
     var buf = _bj_jw_buf(264 + nv * 26 + nc * 6);
     if (buf == 0) { return Err(BJ_ERR_ALLOCATION); }
     var n = _bj_jw_cstr(buf, 0, "{\"values\":");
@@ -2277,8 +2115,8 @@ public fn BjRadiationPattern_to_json(p: *BjRadiationPattern, sb): Result {
 #must_use
 public fn BjVectorFieldSample_to_json(v: *BjVectorFieldSample, sb): Result {
     if (_bj_jw_count_ok(v.vectors_len) == 0) { return Err(_bj_jw_nobuf()); }
-    # The fixed fields and the NUL take 258 bytes at their longest (a float 25 bytes, a usize 20 digits), the vectors 80
-    # a vector plus 1 (2 when empty): 264 covers both cases.
+    # The fixed fields and the NUL take 258 bytes at their longest (a float counted as 25, a usize 20 digits), the
+    # vectors 80 a vector plus 1 (2 when empty): 264 covers both cases.
     var buf = _bj_jw_buf(264 + v.vectors_len * 80);
     if (buf == 0) { return Err(BJ_ERR_ALLOCATION); }
     var dims: i64[3];
@@ -2397,61 +2235,6 @@ fn _bj_jr_f32_mid(bits): i64 {
     return q;
 }
 
-# The number of number nodes met before node t in a document-order walk of node v, added to cnt[0]; 1 when t was met
-# (the walk stops there), else 0. A document's number nodes come in the order of its number tokens.
-fn _bj_jr_ord(v, t, cnt: *i64): i64 {
-    if (v == t) { return 1; }
-    var tag = bayan_json_v_tag(v);
-    if (tag == JTAG_INT || tag == JTAG_FLOAT) {
-        cnt[0] = cnt[0] + 1;
-        return 0;
-    }
-    if (tag == JTAG_ARR) {
-        var na = bayan_json_v_arr_len(v);
-        for (var k = 0; k < na; k = k + 1) {
-            if (_bj_jr_ord(bayan_json_v_arr_get(v, k), t, cnt) == 1) { return 1; }
-        }
-    } elif (tag == JTAG_OBJ) {
-        var no = bayan_json_v_obj_len(v);
-        for (var j = 0; j < no; j = j + 1) {
-            if (_bj_jr_ord(bayan_json_v_obj_val(v, j), t, cnt) == 1) { return 1; }
-        }
-    }
-    return 0;
-}
-
-# The offset of number token k (from 0, outside strings) in the well-formed JSON text [buf, buf + len), its end into
-# end[0], or −1.
-fn _bj_jr_num_tok(buf, len, k, end: *i64): i64 {
-    var seen = 0;
-    var i = 0;
-    while (i < len) {
-        var c = load8(buf + i);
-        if (c == 34) {
-            i = i + 1;
-            while (i < len && load8(buf + i) != 34) {
-                if (load8(buf + i) == 92) { i = i + 2; } else { i = i + 1; }
-            }
-            i = i + 1;
-        } elif (c == 45 || (c >= 48 && c <= 57)) {
-            var s = i;
-            while (i < len) {
-                var d = load8(buf + i);
-                if ((d >= 48 && d <= 57) || d == 46 || d == 101 || d == 69 || d == 43 || d == 45) { i = i + 1; }
-                else { break; }
-            }
-            if (seen == k) {
-                end[0] = i;
-                return s;
-            }
-            seen = seen + 1;
-        } else {
-            i = i + 1;
-        }
-    }
-    return 0 - 1;
-}
-
 # Digit q (from 0) of the digit run of a JSON number: its integer part's il digits at p, then its fraction's after
 # the point.
 #must_use
@@ -2544,168 +2327,22 @@ fn _bj_jr_dec_cmp(p, n, mg, er): i64 {
     return 0;
 }
 
-# ── the number index (2.0.1, H17) ──────────────────────────────────────────────────────────────────────────────────
-# A float on an f32 halfway value needs its token's digits, and bayan's nodes keep no text offset. Finding the token
-# by a walk of the tree to the node and a scan of the text to its ordinal cost the whole document per such number,
-# quadratic in a document of them. The index is built once, at a document's first such number: one walk puts every
-# number node's address and ordinal into an open-addressed table, one scan puts every number token's (start, end)
-# after it, so each later lookup is a probe. It lives in cx[3] (the block) and cx[4] (the table's slots, a power of
-# two; 0 while unbuilt, −1 where it couldn't be had, the walk and the scan per number then, as before). The table is
-# only ever probed, never iterated: its order can't reach a result.
-
-# A word as a *i64.
-#must_use
-fn _bj_jr_i64p(a): *i64 {
-    return a;
-}
-
-# The slot of node address v in the table tab of mask + 1 slots (two words each): v's, or the empty one where it goes.
-# Fibonacci hashing: the product's bits from 20 up (mask is below 2^30).
-fn _bj_jr_ix_slot(tab: *i64, mask, v): i64 {
-    var h = ((v >> 3) * 0x9E3779B97F4A7C15) >> 20;
-    var i = h & mask;
-    while (tab[2 * i] != 0 && tab[2 * i] != v) { i = (i + 1) & mask; }
-    return i;
-}
-
-# Puts every number node under v into the table, in document order (as _bj_jr_ord counts them), ordinals from cnt[0].
-fn _bj_jr_ix_walk(v, tab: *i64, mask, cnt: *i64) {
-    var tag = bayan_json_v_tag(v);
-    if (tag == JTAG_INT || tag == JTAG_FLOAT) {
-        var i = _bj_jr_ix_slot(tab, mask, v);
-        tab[2 * i] = v;
-        tab[2 * i + 1] = cnt[0];
-        cnt[0] = cnt[0] + 1;
-    } elif (tag == JTAG_ARR) {
-        var na = bayan_json_v_arr_len(v);
-        for (var k = 0; k < na; k = k + 1) { _bj_jr_ix_walk(bayan_json_v_arr_get(v, k), tab, mask, cnt); }
-    } elif (tag == JTAG_OBJ) {
-        var no = bayan_json_v_obj_len(v);
-        for (var j = 0; j < no; j = j + 1) { _bj_jr_ix_walk(bayan_json_v_obj_val(v, j), tab, mask, cnt); }
-    }
-    return 0;
-}
-
-# The number of number nodes under v.
-#must_use
-fn _bj_jr_ix_count(v): i64 {
-    var tag = bayan_json_v_tag(v);
-    if (tag == JTAG_INT || tag == JTAG_FLOAT) { return 1; }
-    var n = 0;
-    if (tag == JTAG_ARR) {
-        var na = bayan_json_v_arr_len(v);
-        for (var k = 0; k < na; k = k + 1) { n = n + _bj_jr_ix_count(bayan_json_v_arr_get(v, k)); }
-    } elif (tag == JTAG_OBJ) {
-        var no = bayan_json_v_obj_len(v);
-        for (var j = 0; j < no; j = j + 1) { n = n + _bj_jr_ix_count(bayan_json_v_obj_val(v, j)); }
-    }
-    return n;
-}
-
-# Each number token's (start, end) in the text [buf, buf + len) into toks, as _bj_jr_num_tok finds them; their count.
-fn _bj_jr_ix_toks(buf, len, toks: *i64, cap): i64 {
-    var seen = 0;
-    var i = 0;
-    while (i < len) {
-        var c = load8(buf + i);
-        if (c == 34) {
-            i = i + 1;
-            while (i < len && load8(buf + i) != 34) {
-                if (load8(buf + i) == 92) { i = i + 2; } else { i = i + 1; }
-            }
-            i = i + 1;
-        } elif (c == 45 || (c >= 48 && c <= 57)) {
-            var st = i;
-            while (i < len) {
-                var d = load8(buf + i);
-                if ((d >= 48 && d <= 57) || d == 46 || d == 101 || d == 69 || d == 43 || d == 45) { i = i + 1; }
-                else { break; }
-            }
-            if (seen < cap) {
-                toks[2 * seen] = st;
-                toks[2 * seen + 1] = i;
-            }
-            seen = seen + 1;
-        } else {
-            i = i + 1;
-        }
-    }
-    return seen;
-}
-
-# Builds the document cx's number index into cx[3] and cx[4] (−1 in cx[4] where it can't be had, or where the tokens
-# and the nodes don't pair up one to one, which a well-formed document always does).
-fn _bj_jr_ix_build(cx: *i64) {
-    cx[4] = 0 - 1;
-    var n = _bj_jr_ix_count(cx[2]);
-    var slots = 2;
-    while (slots < 2 * n && slots < 1152921504606846976) { slots = slots * 2; }
-    if (n < 1 || n > 268435456) { return 0; }
-    var blk = fl_calloc(slots * 16 + n * 16);
-    if (blk == 0) { return 0; }
-    var tab: *i64 = _bj_jr_i64p(blk);
-    var toks: *i64 = _bj_jr_i64p(blk + slots * 16);
-    var cnt: i64[1];
-    cnt[0] = 0;
-    _bj_jr_ix_walk(cx[2], tab, slots - 1, &cnt);
-    var nt = _bj_jr_ix_toks(cx[0], cx[1], toks, n);
-    if (nt != n || cnt[0] != n) {
-        fl_free(blk);
-        return 0;
-    }
-    cx[3] = blk;
-    cx[4] = slots;
-    return 0;
-}
-
-# Number node v's token in the document cx: its start, its end into end[0], or −1. By the index (built on the first
-# call), or, where it couldn't be had, by the walk and the scan.
-fn _bj_jr_tok_of(cx: *i64, v, end: *i64): i64 {
-    if (cx[4] == 0) { _bj_jr_ix_build(cx); }
-    if (cx[4] > 0) {
-        var tab: *i64 = _bj_jr_i64p(cx[3]);
-        var i = _bj_jr_ix_slot(tab, cx[4] - 1, v);
-        if (tab[2 * i] != v) { return 0 - 1; }
-        var k = tab[2 * i + 1];
-        var toks: *i64 = _bj_jr_i64p(cx[3] + cx[4] * 16);
-        end[0] = toks[2 * k + 1];
-        return toks[2 * k];
-    }
-    var cnt: i64[1];
-    cnt[0] = 0;
-    _bj_jr_ord(cx[2], v, &cnt);
-    return _bj_jr_num_tok(cx[0], cx[1], cnt[0], end);
-}
-
-# The sign of |number node v| − |x| for the f32 halfway double x with bits `bits` (quantum 2^q), exactly: an integer
-# node against x's integer value, a float node from its token in the text cx[0], cx[1] bytes, whose root node is cx[2]
-# (the token found through the index in cx[3], cx[4]).
-fn _bj_jr_f32_side(cx: *i64, v, bits, q): i64 {
+# The sign of |number node v| − |x| for the f32 halfway double x with bits `bits`, exactly, from the number's own text:
+# bayan keeps where each number stands in the text it parsed (at most the first 4 GiB of it: 0, no side, past that).
+fn _bj_jr_f32_side(text, v, bits): i64 {
+    var at = bayan_json_v_num_pos(v);
+    if (at < 0) { return 0; }
     var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (bayan_json_v_tag(v) == JTAG_INT) {
-        var iv = bayan_json_v_int(v);
-        if (iv < 0) { iv = 0 - iv; }
-        var xf: f64 = _bj_from_bits(mag);
-        var xi = f64_to(xf);
-        if (iv < xi) { return 0 - 1; }
-        if (iv > xi) { return 1; }
-        return 0;
-    }
-    var e: i64[1];
-    var s = _bj_jr_tok_of(cx, v, &e);
-    if (s < 0) { return 0; }
-    var be = mag >> 52;
     var mg = (mag & 0xFFFFFFFFFFFFF) | 0x10000000000000;
-    return _bj_jr_dec_cmp(cx[0] + s, e[0] - s, mg, be - 1075);
+    return _bj_jr_dec_cmp(text + at, bayan_json_v_num_len(v), mg, (mag >> 52) - 1075);
 }
 
-# Number node v of the document cx (its text cx[0], cx[1] bytes; its root node cx[2]) as an f32 into *out, the f32
-# widened to f64 (exact): the number rounded once to the nearest f32, ties to even (ADR 0002 row 45). An integer reads
-# as serde reads one into an f32 (`n as f32`, rounded once); a number whose f32 overflows is refused, as serde_json's
-# float_roundtrip refuses one. 0, or BJ_ERR_DESERIALIZE recorded.
-fn _bj_jr_f32(cx: *i64, v, out): i64 {
-    var tag = bayan_json_v_tag(v);
-    if (tag != JTAG_INT && tag != JTAG_FLOAT) { return _bj_jr_type(v, "f32"); }
+# Number node v of the document parsed from `text` as an f32 into *out, the f32 widened to f64 (exact): the number
+# rounded once to the nearest f32, ties to even (ADR 0002 row 45). An integer reads as serde reads one into an f32
+# (`n as f32`, rounded once); a number whose f32 overflows is refused, as serde_json's float_roundtrip refuses one. 0,
+# or BJ_ERR_DESERIALIZE recorded.
+fn _bj_jr_f32(text, v, out): i64 {
+    if (_bj_jr_is_num(v) == 0) { return _bj_jr_type(v, "f32"); }
     var bits = bayan_json_v_float(v);
     var y: f64 = 0.0;
     if ((bits & 0x7FF0000000000000) != 0x7FF0000000000000) {
@@ -2714,7 +2351,7 @@ fn _bj_jr_f32(cx: *i64, v, out): i64 {
         y = f32_to(r);
         var q = _bj_jr_f32_mid(bits);
         if (q != 999) {
-            var side = _bj_jr_f32_side(cx, v, bits, q);
+            var side = _bj_jr_f32_side(text, v, bits);
             if (side != 0) {
                 var h: f64 = _bj_from_bits((q + 1022) << 52);
                 var ax: f64 = f64_abs(x);
@@ -2805,11 +2442,11 @@ fn _bj_jr_zero(w: *i64, n) {
 # Reads a `FieldSlice2D` document from [buf, buf + len) into a new slice in *out: Ok(0), or the error recorded with
 # out empty (never read), errors as BjComplex_from_json. The fields are read as written, as serde's derive reads
 # Rust's public fields: any number of values (a count other than nx·ny too), the dimensions and step integers from 0
-# to 2^63 − 1 (ADR 0002 row 36: past it bayan's tree keeps no exact integer, where serde reads up to u64::MAX), the
+# to 2^63 − 1 (ADR 0002 row 36, where serde reads up to u64::MAX), the
 # component any JSON string. Give it back with BjFieldSlice2D_free. Mirrors `serde_json::from_str::<FieldSlice2D>`.
 #must_use
 public fn BjFieldSlice2D_from_json(buf, len, out: *BjFieldSlice2D): Result {
-    _bj_zero(out, sizeof(BjFieldSlice2D));
+    memset(out, 0, sizeof(BjFieldSlice2D));
     var w: i64[12];
     _bj_jr_zero(&w, 12);
     var code = _bj_jr_read(buf, len, &_bj_jr_slice2, &w);
@@ -2836,7 +2473,7 @@ public fn BjFieldSlice2D_from_json(buf, len, out: *BjFieldSlice2D): Result {
 # `serde_json::from_str::<FieldSlice3D>`.
 #must_use
 public fn BjFieldSlice3D_from_json(buf, len, out: *BjFieldSlice3D): Result {
-    _bj_zero(out, sizeof(BjFieldSlice3D));
+    memset(out, 0, sizeof(BjFieldSlice3D));
     var w: i64[12];
     _bj_jr_zero(&w, 12);
     var code = _bj_jr_read(buf, len, &_bj_jr_slice3, &w);
@@ -2898,7 +2535,7 @@ fn _bj_jr_lines(v, w: *i64): i64 {
 # BjFieldLine_free. Mirrors `serde_json::from_str::<FieldLine>`.
 #must_use
 public fn BjFieldLine_from_json(buf, len, out: *BjFieldLine): Result {
-    _bj_zero(out, sizeof(BjFieldLine));
+    memset(out, 0, sizeof(BjFieldLine));
     var w: i64[4];
     _bj_jr_zero(&w, 4);
     var code = _bj_jr_read(buf, len, &_bj_jr_line, &w);
@@ -2918,7 +2555,7 @@ public fn BjFieldLine_from_json(buf, len, out: *BjFieldLine): Result {
 # it. Give it back with BjFieldLineVisualization_free. Mirrors `serde_json::from_str::<FieldLineVisualization>`.
 #must_use
 public fn BjFieldLineVisualization_from_json(buf, len, out: *BjFieldLineVisualization): Result {
-    _bj_zero(out, sizeof(BjFieldLineVisualization));
+    memset(out, 0, sizeof(BjFieldLineVisualization));
     var lv: BjFieldLineVisualization;
     lv.lines = 0;
     lv.lines_len = 0;
@@ -2932,9 +2569,9 @@ public fn BjFieldLineVisualization_from_json(buf, len, out: *BjFieldLineVisualiz
     return Ok(0);
 }
 
-# A ChargePoint node of the document cx (_bj_jr_f32's) into the five f64 words at w (x, y, z, charge, magnitude), each
+# A ChargePoint node of the document parsed from `text` into the five f64 words at w (x, y, z, charge, magnitude), each
 # an f32 rounded once (_bj_jr_f32). 0, or the code recorded.
-fn _bj_jr_charge(cx: *i64, v, w): i64 {
+fn _bj_jr_charge(text, v, w): i64 {
     var form = _bj_jr_form(v, 3, "struct ChargePoint");
     if (form == 0) { return BJ_ERR_DESERIALIZE; }
     var f = _bj_jr_field(v, form, 0, "position");
@@ -2942,16 +2579,16 @@ fn _bj_jr_charge(cx: *i64, v, w): i64 {
     var c = _bj_jr_array(f, 3, "an array of length 3");
     if (c != 0) { return c; }
     for (var k = 0; k < 3; k = k + 1) {
-        c = _bj_jr_f32(cx, bayan_json_v_arr_get(f, k), w + k * 8);
+        c = _bj_jr_f32(text, bayan_json_v_arr_get(f, k), w + k * 8);
         if (c != 0) { return c; }
     }
     f = _bj_jr_field(v, form, 1, "charge");
     if (f == 0) { return BJ_ERR_DESERIALIZE; }
-    c = _bj_jr_f32(cx, f, w + 24);
+    c = _bj_jr_f32(text, f, w + 24);
     if (c != 0) { return c; }
     f = _bj_jr_field(v, form, 2, "magnitude");
     if (f == 0) { return BJ_ERR_DESERIALIZE; }
-    return _bj_jr_f32(cx, f, w + 32);
+    return _bj_jr_f32(text, f, w + 32);
 }
 
 # The five f64 words at w (each an f32's value) into charge point c.
@@ -2969,29 +2606,26 @@ fn _bj_jr_put_charge(c: *BjChargePoint, w: *i64) {
     return 0;
 }
 
-# The ChargePoint decoder: cx[0..2] the text, cx[2] the root (set here), cx[3..5] the number index, cx[5..10] the five
-# values.
+# The ChargePoint decoder: cx[0] the text, cx[1..6] the five values.
 fn _bj_jr_charge1(v, cx): i64 {
-    store64(cx + 16, v);
-    return _bj_jr_charge(cx, v, cx + 40);
+    return _bj_jr_charge(load64(cx), v, cx + 8);
 }
 
-# The ChargeVisualization decoder: cx[0..2] the text, cx[2] the root (set here), cx[3..5] the number index, cx[5..7] the
-# points' block and count (0 on entry; the caller gives the block back on a failure).
+# The ChargeVisualization decoder: cx[0] the text, cx[1..3] the points' block and count (0 on entry; the caller gives
+# the block back on a failure).
 fn _bj_jr_charges(v, cx: *i64): i64 {
-    cx[2] = v;
     var f = _bj_jr_only(v, "charges", "struct ChargeVisualization");
     if (f == 0) { return BJ_ERR_DESERIALIZE; }
     if (bayan_json_v_tag(f) != JTAG_ARR) { return _bj_jr_type(f, "a sequence"); }
     var n = bayan_json_v_arr_len(f);
     var b = _bj_jr_block(n * 20);
     if (b == 0) { return BJ_ERR_ALLOCATION; }
-    cx[5] = b;
-    cx[6] = n;
+    cx[1] = b;
+    cx[2] = n;
     var cs: *BjChargePoint = _bj_jw_cpp(b);
     var w: i64[5];
     for (var k = 0; k < n; k = k + 1) {
-        var c = _bj_jr_charge(cx, bayan_json_v_arr_get(f, k), &w);
+        var c = _bj_jr_charge(cx[0], bayan_json_v_arr_get(f, k), &w);
         if (c != 0) { return c; }
         _bj_jr_put_charge(cs + k, &w);
     }
@@ -3005,14 +2639,12 @@ fn _bj_jr_charges(v, cx: *i64): i64 {
 # `serde_json::from_str::<ChargePoint>`.
 #must_use
 public fn BjChargePoint_from_json(buf, len, out: *BjChargePoint): Result {
-    var cx: i64[10];
-    _bj_jr_zero(&cx, 10);
+    var cx: i64[6];
+    _bj_jr_zero(&cx, 6);
     cx[0] = buf;
-    cx[1] = len;
     var code = _bj_jr_read(buf, len, &_bj_jr_charge1, &cx);
-    _bj_jr_give(cx[3], 0);
     if (code != 0) { return Err(code); }
-    _bj_jr_put_charge(out, _bj_jr_at(&cx, 5));
+    _bj_jr_put_charge(out, _bj_jr_at(&cx, 1));
     return Ok(0);
 }
 
@@ -3021,19 +2653,17 @@ public fn BjChargePoint_from_json(buf, len, out: *BjChargePoint): Result {
 # it. Give it back with BjChargeVisualization_free. Mirrors `serde_json::from_str::<ChargeVisualization>`.
 #must_use
 public fn BjChargeVisualization_from_json(buf, len, out: *BjChargeVisualization): Result {
-    _bj_zero(out, sizeof(BjChargeVisualization));
-    var cx: i64[7];
-    _bj_jr_zero(&cx, 7);
+    memset(out, 0, sizeof(BjChargeVisualization));
+    var cx: i64[3];
+    _bj_jr_zero(&cx, 3);
     cx[0] = buf;
-    cx[1] = len;
     var code = _bj_jr_read(buf, len, &_bj_jr_charges, &cx);
-    _bj_jr_give(cx[3], 0);
     if (code != 0) {
-        _bj_jr_give(cx[5], 0);
+        _bj_jr_give(cx[1], 0);
         return Err(code);
     }
-    out.charges = cx[5];
-    out.charges_len = cx[6];
+    out.charges = cx[1];
+    out.charges_len = cx[2];
     return Ok(0);
 }
 
@@ -3061,7 +2691,7 @@ fn _bj_jr_pattern(v, w): i64 {
 # `serde_json::from_str::<RadiationPattern>`.
 #must_use
 public fn BjRadiationPattern_from_json(buf, len, out: *BjRadiationPattern): Result {
-    _bj_zero(out, sizeof(BjRadiationPattern));
+    memset(out, 0, sizeof(BjRadiationPattern));
     var w: i64[5];
     _bj_jr_zero(&w, 5);
     var code = _bj_jr_read(buf, len, &_bj_jr_pattern, &w);
@@ -3112,7 +2742,7 @@ fn _bj_jr_vectors(v, w): i64 {
 # `serde_json::from_str::<VectorFieldSample>`.
 #must_use
 public fn BjVectorFieldSample_from_json(buf, len, out: *BjVectorFieldSample): Result {
-    _bj_zero(out, sizeof(BjVectorFieldSample));
+    memset(out, 0, sizeof(BjVectorFieldSample));
     var w: i64[10];
     _bj_jr_zero(&w, 10);
     var code = _bj_jr_read(buf, len, &_bj_jr_vectors, &w);

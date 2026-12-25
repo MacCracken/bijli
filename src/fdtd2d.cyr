@@ -15,9 +15,8 @@
 # anonymous mmap, fixed at construction; the first lossy region maps C_a and σ beside them. BjFdtd2d_free gives both
 # back. Rust's public, resizable `Vec` fields and the per-step layout check that guarded them are gone (ADR 0002 row 2):
 # the fields are the arrays' addresses and nx·ny their length. No step allocates. The updates run on the packed f64v_*
-# verbs, each lane rounding Rust's operations in Rust's order, so the bits are Rust's (port plan §9.3, probe p10), on
-# lane multiples with a scalar tail (probe p19). The file is time-domain only; bijli's one harmonic convention,
-# e^{+jωt}, is stated in src/complex.cyr's header.
+# verbs, each lane rounding Rust's operations in Rust's order, so the bits are Rust's (port plan §9.3, probe p10). The
+# file is time-domain only; bijli's one harmonic convention, e^{+jωt}, is stated in src/complex.cyr's header.
 
 private
 
@@ -160,59 +159,42 @@ public fn _bj_fd2_e_coefficients(dt: f64, dx: f64, eps_r: f64, sigma: f64): (f64
 }
 
 # d[i] ± k[i]·(a[i] − b[i]) into d for i < n (add 1: `+=`, 0: `-=`), Rust's `row_diff`: the packed f64v_sub into the
-# scratch row w2, f64v_mul into w and f64v_add or f64v_sub on the largest multiple of 4, then a scalar tail (probe p19).
-# Each cell at its range edge reruns with an unbounded exponent (ADR 0002 row 18, M6 part 4c: src/crmath_edge.cyr's 2D
-# rule, the product row scanned between the multiply and the add, the difference row its zero test).
+# scratch row w2, f64v_mul into w and f64v_add or f64v_sub. Each cell at its range edge reruns with an unbounded
+# exponent (ADR 0002 row 18, M6 part 4c: src/crmath_edge.cyr's 2D rule, the product row scanned between the multiply
+# and the add, the difference row its zero test).
 public fn _bj_fd2_diff(d: *f64, k: *f64, a: *f64, b: *f64, w: *f64, w2: *f64, n, add) {
-    var m = n & (0 - 4);
+    if (n <= 0) { return 0; }
     var sg = 0;
-    var sub = 1;
-    if (add == 1) { sub = 0; }
-    else { sg = 0 - 9223372036854775807 - 1; }
-    if (m > 0) {
-        f64v_sub(w2, a, b, m);
-        f64v_mul(w, k, w2, m);
-        _bj_e_diff_fix(d, k, a, b, w2, w, m, sg);
-        if (add == 1) { f64v_add(d, d, w, m); }
-        else { f64v_sub(d, d, w, m); }
-    }
-    for (var i = m; i < n; i = i + 1) { d[i] = _bj_e_diff_one(d[i], k[i], a[i], b[i], sub); }
+    if (add != 1) { sg = 0 - 9223372036854775807 - 1; }
+    f64v_sub(w2, a, b, n);
+    f64v_mul(w, k, w2, n);
+    _bj_e_diff_fix(d, k, a, b, w2, w, n, sg);
+    if (add == 1) { f64v_add(d, d, w, n); }
+    else { f64v_sub(d, d, w, n); }
     return 0;
 }
 
 # One row's interior curl update, x ∈ 1..n − 1: d[x] ± k[x]·((a[x] − a[x − 1]) − (b[x] − bp[x])) (add 1: `+=`, 0:
-# `-=`), Rust's `row_curl`, on the packed verbs through the scratch rows w (the inner difference) and w2 (the product),
-# lane multiples and a scalar tail; each cell at its range edge reruns with an unbounded exponent (ADR 0002 row 18, M6
-# part 4c).
+# `-=`), Rust's `row_curl`, on the packed verbs through the scratch rows w (the inner difference) and w2 (the product);
+# each cell at its range edge reruns with an unbounded exponent (ADR 0002 row 18, M6 part 4c).
 public fn _bj_fd2_curl(d: *f64, k: *f64, a: *f64, b: *f64, bp: *f64, w: *f64, w2: *f64, n, add) {
     if (n < 3) { return 0; }
     var c = n - 2;
-    var m = c & (0 - 4);
     var sg = 0;
-    var sub = 1;
-    if (add == 1) { sub = 0; }
-    else { sg = 0 - 9223372036854775807 - 1; }
-    if (m > 0) {
-        f64v_sub(w, a + 1, a, m);
-        f64v_sub(w2, b + 1, bp + 1, m);
-        f64v_sub(w, w, w2, m);
-        f64v_mul(w2, k + 1, w, m);
-        _bj_e_curl_fix(d + 1, k + 1, a + 1, a, b + 1, bp + 1, w, w2, m, sg);
-        if (add == 1) { f64v_add(d + 1, d + 1, w2, m); }
-        else { f64v_sub(d + 1, d + 1, w2, m); }
-    }
-    for (var x = m + 1; x < n - 1; x = x + 1) {
-        d[x] = _bj_e_curl_one(d[x], k[x], a[x], a[x - 1], b[x], bp[x], sub);
-    }
+    if (add != 1) { sg = 0 - 9223372036854775807 - 1; }
+    f64v_sub(w, a + 1, a, c);
+    f64v_sub(w2, b + 1, bp + 1, c);
+    f64v_sub(w, w, w2, c);
+    f64v_mul(w2, k + 1, w, c);
+    _bj_e_curl_fix(d + 1, k + 1, a + 1, a, b + 1, bp + 1, w, w2, c, sg);
+    if (add == 1) { f64v_add(d + 1, d + 1, w2, c); }
+    else { f64v_sub(d + 1, d + 1, w2, c); }
     return 0;
 }
 
-# f[i] ·= factor[i] for i < n (lossy cells' C_a; the packed f64v_mul on lane multiples, a scalar tail). Mirrors
-# fdtd.rs's `scale_by`.
+# f[i] ·= factor[i] for i < n (lossy cells' C_a; the packed f64v_mul). Mirrors fdtd.rs's `scale_by`.
 public fn _bj_fd2_scale(f: *f64, factor: *f64, n) {
-    var m = n & (0 - 4);
-    if (m > 0) { f64v_mul(f, f, factor, m); }
-    for (var i = m; i < n; i = i + 1) { f[i] = f[i] * factor[i]; }
+    if (n > 0) { f64v_mul(f, f, factor, n); }
     return 0;
 }
 
@@ -280,10 +262,10 @@ public fn _bj_fd2_check_sigma(sigma: f64): i64 {
 
 # One CPML strip row on the packed verbs: for i < n, d = hi[i] − lo[i], Ψ ← b·Ψ + c·d, and f ± (sign·k)·((1/κ − 1)·d +
 # Ψ) (sub 0: `+=`, 1: `-=`), Rust's `*psi = b * *psi + c * d; *f += sign * kk * (km1 * d + *psi)` lane by lane (IEEE's
-# products and sums are commutative, so each lane's operands may swap), through the scratch rows w1, w2, w3 on lane
-# multiples, then a scalar tail. Each statement's products are scanned before its last operation, and a cell at a
-# range edge reruns that statement with an unbounded exponent (src/crmath_edge.cyr's CPML rule; ADR 0002 row 18, M6
-# part 4e): d stays in w1 until km1·d is in w2, then w1 takes u = km1·d + Ψ and the product, w3 takes s·k.
+# products and sums are commutative, so each lane's operands may swap), through the scratch rows w1, w2, w3. Each
+# statement's products are scanned before its last operation, and a cell at a range edge reruns that statement with an
+# unbounded exponent (src/crmath_edge.cyr's CPML rule; ADR 0002 row 18, M6 part 4e): d stays in w1 until km1·d is in
+# w2, then w1 takes u = km1·d + Ψ and the product, w3 takes s·k.
 public fn _bj_fd2_strip(f: *f64, hi: *f64, lo: *f64, k: *f64, psi: *f64, n, pr: *f64, w: *f64, sub) {
     var b: f64 = pr[0];
     var c: f64 = pr[1];
@@ -292,22 +274,19 @@ public fn _bj_fd2_strip(f: *f64, hi: *f64, lo: *f64, k: *f64, psi: *f64, n, pr: 
     var w1: *f64 = w;
     var w2: *f64 = w + n;
     var w3: *f64 = w + 2 * n;
-    var m = n & (0 - 4);
-    if (m > 0) {
-        f64v_sub(w1, hi, lo, m);
-        f64v_scale(w2, psi, b, m);
-        f64v_scale(w3, w1, c, m);
-        _bj_e_psi_fix(hi, lo, psi, w1, w2, w3, m, pr);
-        f64v_add(psi, w2, w3, m);
-        f64v_scale(w2, w1, km1, m);
-        f64v_add(w1, w2, psi, m);
-        f64v_scale(w3, k, sign, m);
-        f64v_mul(w1, w3, w1, m);
-        _bj_e_cpmlf_fix(f, hi, lo, psi, w2, w3, w1, m, pr, sub);
-        if (sub == 0) { f64v_add(f, f, w1, m); }
-        else { f64v_sub(f, f, w1, m); }
-    }
-    if (m < n) { _bj_e_cpml_run(f + m, psi + m, k + m, hi + m, lo + m, n - m, 1, 1, pr, sub); }
+    if (n <= 0) { return 0; }
+    f64v_sub(w1, hi, lo, n);
+    f64v_scale(w2, psi, b, n);
+    f64v_scale(w3, w1, c, n);
+    _bj_e_psi_fix(hi, lo, psi, w1, w2, w3, n, pr);
+    f64v_add(psi, w2, w3, n);
+    f64v_scale(w2, w1, km1, n);
+    f64v_add(w1, w2, psi, n);
+    f64v_scale(w3, k, sign, n);
+    f64v_mul(w1, w3, w1, n);
+    _bj_e_cpmlf_fix(f, hi, lo, psi, w2, w3, w1, n, pr, sub);
+    if (sub == 0) { f64v_add(f, f, w1, n); }
+    else { f64v_sub(f, f, w1, n); }
     return 0;
 }
 
@@ -492,7 +471,7 @@ fn _bj_fd2_energy_ux(sim: *BjFdtd2d): f64 {
 # BjFdtd2d_free. dt and the coefficients are rounded once (ADR 0002 row 13, M6 part 4a). Mirrors `Fdtd2d::new`.
 #must_use
 public fn BjFdtd2d_new(nx, ny, dx: f64, mode, out: *BjFdtd2d): Result {
-    _bj_zero(out, sizeof(BjFdtd2d));
+    memset(out, 0, sizeof(BjFdtd2d));
     if (mode != BJ_MODE2D_TM && mode != BJ_MODE2D_TE) {
         var tm = _bj_err_reason(BJ_ERR_INVALID_PARAMETER);
         _bj_tx_cstr(tm, "unknown 2D mode ");

@@ -67,11 +67,9 @@ fn doc_is(sb, a, b): i64 {
 # 1 when the f32 whose value has the f64 bits `bits` prints as `want` in serde_json's form.
 fn f32_text_is(bits, want): i64 {
     var buf[40];
-    var t[24];
-    _bj_tx_init(&t, &buf, 40);
     var x: f64 = _bj_from_bits(bits);
-    _bj_fmt_f32_json(&t, x);
-    return text_is(_bj_tx_ptr(&t), want);
+    store8(&buf + _bj_jw_f32(&buf, 0, x), 0);
+    return text_is(&buf, want);
 }
 
 # The bits of the f32 field value v, widened.
@@ -392,25 +390,27 @@ fn main() {
     BjFieldLineVisualization_free(&fz);
     assert(fz.lines == 0 && fz.lines_len == 0, "every block given back; a second free does nothing");
     var one: BjPointCharge = BjPointCharge_proton(&bo);
+    # 2⁵⁰ of anything passes every address space, so the allocator refuses it on any host; 2⁴⁰ charges are 20 TiB, which
+    # a host that overcommits maps.
     var big_cv: BjChargeVisualization = BjChargeVisualization { 0, 0 };
-    var m1a, m1b = BjChargeVisualization_from_point_charges(&one, 1099511627776, &big_cv);
-    assert(is_err_result(m1a) == 1 && m1b == BJ_ERR_ALLOCATION && big_cv.charges == 0, "2⁴⁰ charges: Allocation");
+    var m1a, m1b = BjChargeVisualization_from_point_charges(&one, 1125899906842624, &big_cv);
+    assert(is_err_result(m1a) == 1 && m1b == BJ_ERR_ALLOCATION && big_cv.charges == 0, "2⁵⁰ charges: Allocation");
     var huge: BjNf2ffResult;
     huge.angles = 0;
     huge.pattern = 0;
-    huge.count = 1099511627776;
+    huge.count = 1125899906842624;
     var big_rp: BjRadiationPattern = BjRadiationPattern { 0, 0, 0, 0, 0.0 };
     var m2a, m2b = BjRadiationPattern_from_nf2ff(&huge, &big_rp);
-    assert(is_err_result(m2a) == 1 && m2b == BJ_ERR_ALLOCATION && big_rp.angles == 0, "2⁴⁰ angles: Allocation");
+    assert(is_err_result(m2a) == 1 && m2b == BJ_ERR_ALLOCATION && big_rp.angles == 0, "2⁵⁰ angles: Allocation");
     var hd: i64[3];
-    hd[0] = 1099511627776;
+    hd[0] = 1125899906842624;
     hd[1] = 1;
     hd[2] = 1;
     var big_vs: BjVectorFieldSample;
     big_vs.vectors = 0;
-    var m3a, m3b = BjVectorFieldSample_from_components(&bo, 1099511627776, &bo, 1099511627776, &bo, 1099511627776,
-      &hd, &bo, 1.0, &big_vs);
-    assert(is_err_result(m3a) == 1 && m3b == BJ_ERR_ALLOCATION && big_vs.vectors == 0, "2⁴⁰ samples: Allocation");
+    var m3a, m3b = BjVectorFieldSample_from_components(&bo, 1125899906842624, &bo, 1125899906842624, &bo,
+      1125899906842624, &hd, &bo, 1.0, &big_vs);
+    assert(is_err_result(m3a) == 1 && m3b == BJ_ERR_ALLOCATION && big_vs.vectors == 0, "2⁵⁰ samples: Allocation");
 
     # The structs' JSON (part 1b-2): Rust's two slices as serde_json writes them; f32 in zmij's shortest digits (a tie
     # to the even digit, positional for exponents −6..=12); a round trip through every escape; f32 numbers rounded once,
@@ -565,11 +565,11 @@ fn main() {
     BjRadiationPattern_free(&grp);
 
     test_group("cyrius_audit_201_budgets (2.0.1 bite 1a)");
-    # H3: the longest fixed fields, usize words of 2^64 − 1 (20 digits) and a 25-byte float (bayan's positional
-    # -0.0000012345678901234567), fit the writers' budgets (the NUL once ran 4 bytes past a 256-byte block).
-    var wf: f64 = _bj_from_bits(0xBEB4B66DC01EC6FB);
+    # H3: the longest fixed fields, usize words of 2^64 − 1 (20 digits) and a 24-byte float (the longest text),
+    # fit the writers' budgets (bayan's 25-byte positional floats once ran the NUL 4 bytes past a 256-byte block).
+    var wf: f64 = _bj_from_bits(0xAB31482FE620C5D2);
     var wm = 0 - 1;
-    var wfs = "-0.0000012345678901234567";
+    var wfs = "-1.2345678901234567e-100";
     var wdims = "18446744073709551615,18446744073709551615,18446744073709551615]";
     var wtri = cat2(cat2(cat2(wfs, ","), cat2(wfs, ",")), cat2(wfs, "]"));
     var wv: BjVectorFieldSample;
@@ -583,7 +583,7 @@ fn main() {
     var tw1, vw1 = BjVectorFieldSample_to_json(&wv, wsb);
     var wtail = cat2(cat2(cat2(",\"origin\":[", wtri), cat2(",\"spacing\":", wfs)), cat2(",\"max_magnitude\":", wfs));
     assert(is_ok(tw1) == 1 && doc_is(wsb, cat2("{\"vectors\":[],\"dimensions\":[", wdims), cat2(wtail, "}")) == 1,
-      "a vector sample with no vectors at its longest: 259 bytes and the NUL (H3)");
+      "a vector sample with no vectors at its longest: 254 bytes and the NUL (H3)");
     var wq: BjFieldSlice3D;
     wq.values = 0;
     wq.values_len = 0;
@@ -598,13 +598,13 @@ fn main() {
     var wtail2 = cat2(cat2(",\"origin\":[", wtri), cat2(",\"spacing\":", wfs));
     var wtail3 = cat2(wtail2, ",\"component\":\"\",\"step\":18446744073709551615}");
     assert(is_ok(tw2) == 1 && doc_is(wsb2, cat2("{\"values\":[],\"dimensions\":[", wdims), wtail3) == 1,
-      "a volume with no values at its longest: 259 bytes and the NUL (H3)");
+      "a volume with no values at its longest: 254 bytes and the NUL (H3)");
 
     test_group("cyrius_audit_201_number_index (2.0.1 bite 2b, H17)");
     # 200 charges, their keys in three rotating orders, each number one of three spellings of the f32 halfway double
     # 16777217: "16777217" (a tie: 2²⁴), "16777217.000000001" (above: 2²⁴ + 2) and "16777216.999999999" (below: 2²⁴).
-    # The reader finds each one's token through the document's number index (built once, at the first), so a token
-    # paired with the wrong node would show as a wrong value.
+    # The reader compares each with its own token's text, so a token paired with the wrong node would show as a wrong
+    # value.
     var spell: i64[3];
     spell[0] = "16777217";
     spell[1] = "16777217.000000001";

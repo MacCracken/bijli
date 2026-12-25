@@ -138,11 +138,10 @@ fn _par_constants(fp, fl): i64 {
 
 # `f64::*` rows: the Rust std reference values (port plan §9.1).
 # - Classes A and B: the builtins (sqrt, abs, ceil) and src/mathx.cyr, gated.
-# - Class C: src/crmath.cyr's correctly rounded exp, sin, cos, sin_cos, hypot, pow, atan2 and atan (M1 part 1a),
-#   gated at 0 ulp against the corrected oracle (tests/golden/math.cr.tsv where glibc misrounds), and
-#   src/crmath_k.cyr's acos, log10 (kimiya's) and asin (M1 part 1b), tan (bijli's, M1 part 1c), and sinh and cosh
-#   (bijli's, M1 part 2d, which hisab's complex sin and cos reach); cbrt is ganita's
-#   correctly rounded one, against the oracle's correctly rounded one (compiler-builtins).
+# - Class C: the correctly rounded exp, sin, cos, sin_cos, hypot, pow, atan2, atan, acos, asin, log10 and tan (the
+#   stdlib's, ganita's `_cr` functions) and sinh and cosh (bijli's, src/crmath.cyr, which hisab's complex sin and cos
+#   reach), gated at 0 ulp against the corrected oracle (tests/golden/math.cr.tsv where glibc misrounds); cbrt is
+#   ganita's too, against the oracle's correctly rounded one (compiler-builtins).
 fn _par_math(fp, fl): i64 {
     var x: f64 = _par_in(0);
     if (_par_eq(fp, fl, "f64::sqrt") == 1) { var r: f64 = f64_sqrt(x); _par_got_f(r); return 1; }
@@ -1032,8 +1031,8 @@ public fn _par_charge(fp, fl): i64 {
     return 0;
 }
 
-# `f64::fmt_display`, `f64::fmt_debug`, `serde_json::f64` and `f64::fmt_fixed` rows: src/fmtf.cyr's layouts, into a
-# bounded BjText.
+# `f64::fmt_display`, `f64::fmt_debug`, `f64::fmt_exp` and `f64::fmt_fixed` rows: src/fmtf.cyr's layouts, into a bounded
+# BjText; `serde_json::f64` rows: the JSON writers' f64 (src/json.cyr).
 fn _par_fmtf(fp, fl): i64 {
     var x: f64 = _par_in(0);
     var buf[400];
@@ -1044,7 +1043,8 @@ fn _par_fmtf(fp, fl): i64 {
     } elif (_par_eq(fp, fl, "f64::fmt_debug") == 1) {
         _bj_fmt_f64_debug(&t, x);
     } elif (_par_eq(fp, fl, "serde_json::f64") == 1) {
-        _bj_fmt_f64_json(&t, x);
+        # The JSON writers' own printer (src/json.cyr).
+        store64(&t + 16, _bj_jw_f64(&buf, 0, x));
     } elif (_par_eq(fp, fl, "f64::fmt_fixed") == 1) {
         _bj_fmt_f64_fixed(&t, x, _par_in(1));
     } elif (_par_eq(fp, fl, "f64::fmt_exp") == 1) {
@@ -1061,7 +1061,8 @@ fn _par_fmtf(fp, fl): i64 {
 # M3 part 1b-2, MieResult; M3 part 1c-2, beam's three structs, ResonatorStability's is_stable an i:0 or i:1).
 # - `to_string`: the port's document, tokenized as the oracle tokenizes serde_json's (scripts/oracle/src/m_json.rs):
 #   each number outside strings (a maximal run of `-0123456789.eE+`) an f: token, its correctly rounded parse, and
-#   every run between numbers an s: token. Equal tokens are the same text but for each number's notation (D5).
+#   every run between numbers an s: token. Equal tokens are the same text but for each number's notation, which the
+#   `serde_json::f64` rows and tests/json.tcyr hold to serde_json's.
 # - `from_str`: the document read, its fields on Ok or E:Deserialize; a row whose document repeats a key (its `i:1`)
 #   and that serde_json reads is ADR 0002 row 12's, which the port refuses (_par_accepted).
 
@@ -2857,7 +2858,9 @@ public fn _par_polarization(fp, fl): i64 {
 # ── scattering (M3 part 1b-1): src/scattering.cyr ───────────────────────────────────────────────────────────────
 # scattering.rs already used e^{+jωt}, so every row compares on the oracle's numbers directly. A `mie` row's outputs
 # are Q_sca, Q_ext, Q_abs, g, n, then (aₖ.re, aₖ.im, bₖ.re, bₖ.im) at each sampled k (all when n ≤ 128, else
-# k_j = j·(n − 1)/127 for j = 0…127, then the FNV-1a fold of all 4n words; scripts/oracle/src/m_scattering.rs).
+# k_j = j·(n − 1)/127 for j = 0…127, then the FNV-1a fold of all 4n words; scripts/oracle/src/m_scattering.rs). That
+# fold is the frozen rows' and stays: it lacks _par_dg_step's shift, so two changed signs cancel in it.
+# tests/scattering.tcyr's cyrius_mie_long_series compares every coefficient of these series by a digest that has it.
 
 # A Mie result to the got list as a row writes it.
 fn _par_got_mie(r: *BjMieResult) {

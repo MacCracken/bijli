@@ -8,17 +8,17 @@
 # of an |z| (or a power) past DBL_MAX or below 2^-1022, and sin and cos of an angle past DBL_MAX (powf's n·arg z; the
 # Green's function's k·R, M1 part 5d-3). Each returns its 53-bit value as kimiya's _bj_k_ux_* pair (s in [1, 2), an i64
 # exponent), or ln, sin and cos their final binary64 value (always normal). Every one runs on src/crmath.cyr's 364-bit
-# fixed point (impetus's slow paths, error below 2^-290 relative): e^x by _bj_cr_exp_fx_parts (x = k·ln 2 + r, e^r by
-# its series), ln by _bj_cr_log_fx plus E·ln 2, pow as pow's own slow path (an exactness test, then |y|·|ln x| and e^±),
-# sin and cos by Payne–Hanek against a longer table of the same 2/π (src/crmath_ux_data.cyr). They are slow (tens of
-# microseconds), and only the edges reach them.
+# fixed point (error below 2^-290 relative): e^x by _bj_cr_exp_fx_parts (x = k·ln 2 + r, e^r by its series), ln by
+# _bj_cr_log_fx plus E·ln 2, pow by an exactness test, then |y|·|ln x| and e^±, sin and cos by Payne–Hanek reduction
+# against 4,928 bits of 2/π (src/crmath_ux_data.cyr). They are slow (tens of microseconds), and only the edges reach
+# them.
 #
 # The rounding. _bj_cr_round_ux takes the fixed point's 53 leading bits, the round bit and the sticky bit, ties to
 # even, with no exponent range. A value within 2^-290 of a rounding boundary would need an argument far harder than
 # any known: the hardest double arguments of exp, log, sin and cos need about 2^-120 (Lefèvre–Muller), and the
 # arguments here differ only in their exponent (s·2^E, or a 53-bit angle), for which no search is published; the
-# 170-bit margin is what crmath's pow already relies on. Exact midpoints: e^x, ln x, sin and cos of a nonzero
-# rational are transcendental (Lindemann–Weierstrass), and a dyadic power is caught exactly by _bj_ux_pow_exact.
+# margin is 170 bits. Exact midpoints: e^x, ln x, sin and cos of a nonzero rational are transcendental
+# (Lindemann–Weierstrass), and a dyadic power is caught exactly by _bj_ux_pow_exact.
 # scripts/oracle/cr_verify.py's ux_* families check every function here against MPFR at 53 bits with its widest
 # exponent range, on x86_64 and aarch64.
 #
@@ -259,11 +259,11 @@ fn _bj_ux_log10(s: f64, ex): f64 {
     return r;
 }
 
-# The exactness test of the pow slow path for x = s·2^E (a positive normal double s, |E| < 2^26) and a finite y ≠ 0:
+# The exactness test of _bj_ux_pow for x = s·2^E (a positive normal double s, |E| < 2^26) and a finite y ≠ 0:
 # when x^y is a dyadic rational whose odd part is below 2^63, its 53-bit rounding into out (s, then e) and 1;
-# otherwise 0. _bj_cr_pow_exact's body with the base's exponent unbounded and the rounding _bj_cr_round_ux's
-# (src/crmath.cyr is impetus's copy, kept in step with it, so the variant is bijli's and lives here). A power this
-# test rejects is irrational, or has an odd part of at least 2^63, which no 53-bit midpoint has.
+# otherwise 0. It is binary64 pow's exactness test (ganita_f64_pow_cr's) with the base's exponent unbounded and the
+# rounding _bj_cr_round_ux's. A power this test rejects is irrational, or has an odd part of at least 2^63, which no
+# 53-bit midpoint has.
 fn _bj_ux_pow_exact(s: f64, ex, y: f64, out): i64 {
     var w = _bj_cr_word(s);
     var a = (w & 4503599627370495) | 4503599627370496;
@@ -341,7 +341,7 @@ fn _bj_ux_pow_exact(s: f64, ex, y: f64, out): i64 {
 #must_use
 fn _bj_ux_pow(s: f64, ex, y: f64): (f64, i64) {
     if (y == 0.0) { return (1.0, 0); }
-    var ls0: f64 = _bj_k_cr_ln(s);
+    var ls0: f64 = ganita_f64_ln_cr(s);
     var ef: f64 = f64_from(ex);
     var lnv: f64 = ls0 + ef * 0.6931471805599453;
     var t: f64 = y * lnv;
@@ -376,11 +376,11 @@ fn _bj_ux_pow(s: f64, ex, y: f64): (f64, i64) {
 }
 
 # Y = (t·2/π mod 1)·π/2 in fixed point, and the quadrant floor(t·2/π) mod 4, for t = m·2^e with m < 2^54 and
-# e ≤ 4400 (a 53-bit value below 2^4454): _bj_cr_reduce's body with m and e given, for an angle past DBL_MAX (powf's
+# e ≤ 4400 (a 53-bit value below 2^4454): Payne–Hanek reduction with m and e given, for an angle past DBL_MAX (powf's
 # n·arg z, the Green's function's k·R, the Hermite–Gaussian field's phase), against src/crmath_ux_data.cyr's 176 chunks
-# of 2/π (_bj_cr_reduce takes a double and impetus's 56 chunks; src/crmath.cyr is impetus's copy). The chunks it reads
-# end at index 173 (they ended at 88 for the 96 chunks M1 generated, angles below 2^2054; M3 part 2d-3c lengthened
-# the table for the field's phase, which reaches 2^4199).
+# of 2/π. The 2/π bits that put multiples of 4 into t·2/π are skipped, and the rest are taken in 28-bit chunks aligned
+# so that m·2^d (2 ≤ d ≤ 29, three limbs) times them gives the product's limbs directly. The chunks it reads end at
+# index 173.
 fn _bj_ux_reduce(Y, m, e): i64 {
     var u = ((e - 2) % 28 + 28) % 28;
     var t = e - 2 - u;
@@ -422,7 +422,7 @@ fn _bj_ux_reduce(Y, m, e): i64 {
 }
 
 # sin t (want_sin 1) or cos t (0), correctly rounded into binary64, for the 53-bit t = ts·2^te past DBL_MAX
-# (1 ≤ |ts| < 2, 1024 ≤ te ≤ 4452): _bj_cr_sin_cos_slow on _bj_ux_reduce.
+# (1 ≤ |ts| < 2, 1024 ≤ te ≤ 4452): _bj_ux_reduce, then _bj_cr_sin_cos_series rounded once.
 #must_use
 fn _bj_ux_sin_cos(ts: f64, te, want_sin): f64 {
     var Y[112];

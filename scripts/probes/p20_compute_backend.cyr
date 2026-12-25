@@ -2,7 +2,8 @@
 # method calling two others, declared in a `private` file and implemented in another (a second backend that takes
 # the default); a unit backend as an empty struct (sizeof 0); a generic struct holding its backend by value
 # (`struct P20Grid<B: P20Backend> { backend: B; .. }`); generic functions over `*P20Grid<B>` calling `g.backend.m(..)`
-# (a generic `impl<B> P20Grid<B>` header is refused, 6.7.17, so a generic struct's methods are generic functions).
+# (a generic `impl<B> P20Grid<B>` header is refused, still at 6.7.24, so a generic struct's methods are generic
+# functions).
 # A trait impl's methods in a `private` file are private to it unless marked `public fn` (the file's own callers
 # don't need it; another file's call `c.make(..)` is refused, *'P20Cpu.make' is private to its file*).
 # Expected: `3 1 0x4012000000000000 0x4012000000000000 77 77 32 0`.

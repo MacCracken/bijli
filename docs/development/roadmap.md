@@ -5,70 +5,54 @@
 This file lists planned work only. Everything that shipped is in the [CHANGELOG](../../CHANGELOG.md), the 1.x crate
 included. 2.0.0 (2026-11-18) is the Cyrius port of the Rust crate 1.2.0: how it was checked is in
 [port-parity.md](port-parity.md), and every behaviour it changed from Rust is in
-[ADR 0002](../adr/0002-port-api-divergences.md). 2.0.1 (2026-11-18) is its audit and repairs (port-parity §142–§152).
+[ADR 0002](../adr/0002-port-api-divergences.md). 2.0.1 (2026-11-18) is its audit and repairs (port-parity §142–§152), and
+2.1.0 (2026-12-24) the move to cyrius 6.7.24 (§153).
 
 ---
 
-## 2.0.x — after the port
+## 2.1.x — repairs
 
 These are patch releases: fixes and hardening, no new features. A fix that changes a result is an ADR 0002 row, and
 any golden rows it moves are mapped in `*.adr.tsv` (the user's answer of 2026-11-18).
 
 ### Hardening
 
-- [ ] **Retire the port's handoff**: [handoff.md](handoff.md) has served the port. Delete it once no 2.0.x work needs
-  it; git keeps it.
+- [ ] **Retire the port's handoff**: [handoff.md](handoff.md) has served the port. Delete it once no repair needs it;
+  git keeps it.
 
 ### Performance
 
 None of these changes a result: the bits stay the same. The numbers go in
 [benchmarks-rust-v-cyrius.md](../benchmarks-rust-v-cyrius.md).
 
-- [ ] **crmath's sin and cos past 2^20**: a medium-range argument reduction (Cody–Waite with a longer π/2, or
-  crmath_ux's Payne–Hanek) ahead of the fast path's polynomials. Today every |x| > 2^20 takes the multi-precision slow
-  path, about 21 µs a call, and an optical plane wave reaches it routinely (`wave/plane_wave_e`, port-parity §26).
-- [ ] **The FDTD updates' per-cell scan**: the range-edge rule's scan for products that leave the normal range costs
-  about 2.7 ns a cell beside the packed update's 1 ns. Against their unchecked forms:
-  - 1D: the step runs 3.5–3.8×, the TF/SF step about 2×, `CwAccumulator::accumulate` about 3× (port-parity §107, §109,
-    §110).
-  - 2D: the step runs 2.4–2.7× (about 2.3 ns a cell), the CPML step 1.4×, `total_energy` 2.3×.
-  - 3D: the step runs 1.8× (3.4 ns a cell update), the CPML step 1.5×, `total_energy` 2.8× (port-parity §127–§130).
-
-  A lane-wise exponent-field test in the stdlib's vector verbs (the filing below) would bring each scan to about one
-  pass.
-- [ ] **`propagate_beam`'s general fast path**: with C ≠ 0 (a lens in the system), q_out rounded once takes about
-  650 ns where Rust took 1.8 ns. That is the call overhead of its six TwoProducts, five double-double products and two
-  quotient tests on this toolchain. With C = 0 (free space, interfaces) it takes 94 ns, and `transform_beam` takes
-  1.2 µs where Rust took 0.58. The first steps are inlining TwoProduct and deciding the threshold on the fast path's
-  own denominator (port-parity §66).
+- [ ] **The FDTD updates' per-cell scan**: what is left of the range-edge rule's cost. Since 2.1.0 the scan tests four
+  cells at once (port-parity §153). A packed classification on `iv_*`'s 128-bit lanes (cyrius 6.7.22) takes three to
+  four passes and gained nothing; 256-bit lanes are untried.
+- [ ] **`propagate_beam`'s general fast path**: with C ≠ 0 (a lens in the system), q_out rounded once takes several
+  hundred ns where Rust took 1.8 ns. Since 2.1.0 the threshold is decided on the fast path's own denominator, 7 %
+  less. What is left is six TwoProducts, five double-double products and two quotient tests. On cyrius 6.7.24
+  inlining TwoSum and fusing the products (`f64_fma`) gained nothing measurable: doubles live in memory between
+  operations, so this waits on the compiler keeping them in registers.
 
 ### Upstream
 
-- [ ] **File the gaps the plan's §10 marks as not yet filed**, each with its probe:
-  - a captured `f64` is an untyped word inside a closure (p6);
-  - `#derive(Serialize)`'s pairs decoder returns an empty `Vec<struct>` (p5);
-  - bayan's exponent notation differs from serde_json's (p5b, a note);
-  - no vector verb classifies a lane (the FDTD scan above).
-- [ ] **File the PE syscall warnings** that sandhi's stack prints under `CYRIUS_TARGET_WIN`: `lib/dynlib.cyr` lines
-  674 and 950, and `lib/fdlopen.cyr` lines 472, 530, 626 and 954. Once a fixed stdlib is pinned, drop the PE part of
-  CLAUDE.md's exception for `tests/ai.tcyr`.
-- [ ] **File the stdlib's byte-at-a-time `memset`** (`lib/string.cyr`): about 1 ns a byte, so bijli zeroes a
-  constructor's `out` with its own word-wise `_bj_zero` (port-parity §152). The stdlib's private `_alloc_zero`
-  already stores words; once `memset` does, `_bj_zero` can go.
-- [ ] **File sandhi's client gaps** (port-parity §142):
-  - DNS and the TLS handshake have no deadline;
-  - the resolver skips `/etc/hosts`, so the ai client's default `localhost` endpoint resolves through DNS;
-  - the response's header parse allocates from the never-freed bump heap.
+- [ ] **The stdlib's shortest float text has no fast path** (cyrius, `lib/float_text.cyr` at 6.7.24): the JSON writers
+  print serde_json's exact text through it. A value of 17 digits takes 1.7 to 2.6 µs where bayan's own printer, whose
+  text isn't serde_json's, takes 0.4 to 0.6, and about 9 µs far from 1. A Mie result's document costs 263 µs, 57 with
+  bayan's (port-parity §153). bijli needs no change when it lands.
+- [ ] **A trait default inherited from another file is private to the trait's file** (cyrius, still at 6.7.24; probe
+  p20): `_bj_compute_add_to_element` forwards to `add_to_element`'s default for a backend of another file. Once a
+  `public trait`'s defaults are public, it can go.
 
 ---
 
-## 2.1.x – 2.x.x — open work
+## 2.2.x – 2.x.x — open work
 
 These are minor releases: new API is appended (enum values too), and each feature gets reference tests, plus golden
 rows from validate.py's model where it has one. The order follows plan §11.
 
-Every addition must keep the default bundle under the compiler's 128 KiB static-data advisory. bijli alone is just
-under it (port-parity §135), so a large table is allocated on first use.
+Every addition must keep the default bundle under the compiler's 128 KiB static-data advisory. bijli came just under
+it at 2.0 (port-parity §135), so a large table is allocated on first use.
 
 ### The 1.2.0 audit's backlog (plan §11.1)
 
@@ -85,18 +69,19 @@ under it (port-parity §135), so a large table is allocated on first use.
 
 - [ ] **`BjMabdaBackend`**: `impl BjComputeBackend` on mabda (wgpu-native, native AMD with an f64 SPIR-V compiler,
   native NVIDIA compute), in a `[lib.gpu]` profile. It sits behind the API of the ported `BjWgpuBackend` scaffold.
-  The backend is new code, so its parity is against `BjCpuBackend`: bit for bit where the device's f64 allows.
+  Nothing in cyrius blocks it (mabda 4.5.4 pins 6.7.21). The backend is new code, so its parity is against
+  `BjCpuBackend`: bit for bit where the device's f64 allows.
 
 ### Shared numerics (plan §10, G1–G4)
 
 - [ ] **Depend on the ecosystem's math once it exists.** The candidates:
-  - correctly rounded f64 primitives as a library (G1; bijli, impetus and kimiya each carry their own copy);
   - spherical, Riccati and cylindrical Bessel functions with complex arguments (G2);
   - associated Legendre functions and spherical harmonics (G3);
   - Hermite and generalized Laguerre polynomials (G4).
 
-  bijli moves to one only when it gives bijli's results bit for bit. Until then, `src/crmath*.cyr` and the special
-  functions stay bijli's own.
+  Neither ganita nor hisab has them yet. bijli moves to one only when it gives bijli's results bit for bit, as it did
+  for the correctly rounded primitives (G1) in 2.1.0; until then the special functions stay bijli's own. Of
+  `src/crmath*.cyr`, sinh and cosh could move the same way once ganita has correctly rounded ones.
 
 ### Research watch (not scheduled)
 

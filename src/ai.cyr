@@ -24,7 +24,7 @@ var _BJ_AI_MAX_RESPONSE = 1048576;
 # sandhi's cap is the whole response, its head included: the body's 1 MiB and 64 KiB of headers.
 var _BJ_AI_MAX_READ = 1114112;
 
-# Rust's reqwest client timeout, 30 s: sandhi's deadline for one exchange and for its connect, each read and write.
+# Rust's reqwest client timeout, 30 s: sandhi's deadline for one whole exchange.
 var _BJ_AI_TIMEOUT_MS = 30000;
 
 # Connection settings for a daimon agent registry: the service's base URL (`endpoint`, endpoint_len bytes, e.g.
@@ -126,7 +126,7 @@ fn _bj_ai_has_control(s, n): i64 {
 # empty. Rust's struct literal, whose `String` fields hold any UTF-8. Give it back with BjDaimonConfig_free.
 #must_use
 public fn BjDaimonConfig_new(endpoint, endpoint_len, api_key, api_key_len, out: *BjDaimonConfig): Result {
-    _bj_zero(out, sizeof(BjDaimonConfig));
+    memset(out, 0, sizeof(BjDaimonConfig));
     if (endpoint_len < 0) { return Err(_bj_ai_bad_len("daimon endpoint", endpoint_len)); }
     if (api_key != 0 && api_key_len < 0) { return Err(_bj_ai_bad_len("daimon API key", api_key_len)); }
     var be = _bj_ts_utf8_bad(endpoint, endpoint_len);
@@ -155,7 +155,7 @@ public fn BjDaimonConfig_new(endpoint, endpoint_len, api_key, api_key_len, out: 
 # with out empty. Mirrors `impl Default for DaimonConfig`.
 #must_use
 public fn BjDaimonConfig_default(out: *BjDaimonConfig): Result {
-    _bj_zero(out, sizeof(BjDaimonConfig));
+    memset(out, 0, sizeof(BjDaimonConfig));
     return BjDaimonConfig_new("http://localhost:8090", 21, 0, 0, out);
 }
 
@@ -224,7 +224,7 @@ fn _bj_ai_config_dec(v, w): i64 {
 # other type refused. Give it back with BjDaimonConfig_free. Mirrors `serde_json::from_str::<DaimonConfig>`.
 #must_use
 public fn BjDaimonConfig_from_json(buf, len, out: *BjDaimonConfig): Result {
-    _bj_zero(out, sizeof(BjDaimonConfig));
+    memset(out, 0, sizeof(BjDaimonConfig));
     var w: i64[4];
     w[0] = 0;
     w[1] = 0;
@@ -250,7 +250,7 @@ public fn BjDaimonConfig_from_json(buf, len, out: *BjDaimonConfig): Result {
 # Rust's struct literal. Give it back with BjHooshConfig_free.
 #must_use
 public fn BjHooshConfig_new(endpoint, len, out: *BjHooshConfig): Result {
-    _bj_zero(out, sizeof(BjHooshConfig));
+    memset(out, 0, sizeof(BjHooshConfig));
     if (len < 0) { return Err(_bj_ai_bad_len("hoosh endpoint", len)); }
     var be = _bj_ts_utf8_bad(endpoint, len);
     if (be >= 0) { return Err(_bj_ai_not_utf8("hoosh endpoint", be)); }
@@ -265,7 +265,7 @@ public fn BjHooshConfig_new(endpoint, len, out: *BjHooshConfig): Result {
 # empty. Mirrors `impl Default for HooshConfig`.
 #must_use
 public fn BjHooshConfig_default(out: *BjHooshConfig): Result {
-    _bj_zero(out, sizeof(BjHooshConfig));
+    memset(out, 0, sizeof(BjHooshConfig));
     return BjHooshConfig_new("http://localhost:8088", 21, out);
 }
 
@@ -313,7 +313,7 @@ fn _bj_ai_hoosh_dec(v, w): i64 {
 # `serde_json::from_str::<HooshConfig>`.
 #must_use
 public fn BjHooshConfig_from_json(buf, len, out: *BjHooshConfig): Result {
-    _bj_zero(out, sizeof(BjHooshConfig));
+    memset(out, 0, sizeof(BjHooshConfig));
     var w: i64[2];
     w[0] = 0;
     w[1] = 0;
@@ -459,14 +459,13 @@ impl BjDaimonClient {
     # `trim_end_matches('/')`) with Rust's body `{"capabilities":["electric_fields","magnetic_fields","maxwell",
     # "charge_dynamics"],"name":"bijli"}` (serde_json's `json!` sorts the keys), `content-type: application/json`, and
     # `Authorization: Bearer <key>` when a key is set; one exchange, no redirect followed. The 30 s deadline
-    # (timeout_ms) bounds the whole exchange and each step of it: the connect, every read (the TLS handshake's
-    # included) and every write. sandhi's name lookup has no deadline of its own: an endpoint named by host waits on
-    # the resolver (an IP literal doesn't). Ok(0), or Err(Transport): "daimon: registration request failed: …" where
-    # the request can't be made (an endpoint or key holding a control byte, which can't go into a URL or a header;
-    # sandhi's CONNECT, TIMEOUT, TLS, PARSE, PROTOCOL, DISCOVERY or INTERNAL) and the response's failures as
-    # _bj_ai_register_response gives them; Err(Allocation) when one of the request's blocks can't be had. The request's
-    # blocks come from a decode region given back before it returns; sandhi parses the response's headers on its own
-    # bump heap, which is never given back. Mirrors `DaimonClient::register_agent`.
+    # (timeout_ms) bounds the whole exchange: the name lookup, the connect, the TLS handshake, every read and every
+    # write. `localhost` and the names in /etc/hosts are answered without DNS. Ok(0), or Err(Transport): "daimon:
+    # registration request failed: …" where the request can't be made (an endpoint or key holding a control byte,
+    # which can't go into a URL or a header; sandhi's CONNECT, TIMEOUT, TLS, PARSE, PROTOCOL, DISCOVERY or INTERNAL)
+    # and the response's failures as _bj_ai_register_response gives them; Err(Allocation) when one of the request's
+    # blocks can't be had. The request's blocks and the response's come from a decode region given back before it
+    # returns. Mirrors `DaimonClient::register_agent`.
     public fn register_agent(self, t): Result {
         var cfg: *BjDaimonConfig = _bj_ai_cfgp(self);
         var en = cfg.endpoint_len;
@@ -517,12 +516,9 @@ impl BjDaimonClient {
             _bj_jr_close(&rg);
             return Err(_bj_ai_alloc_err("a daimon registration request"));
         }
-        # The deadline bounds each step, not only the gaps between reads (sandhi checks total_ms there alone): the
-        # connect, every read (the TLS handshake's too, through SO_RCVTIMEO) and every write (2.0.1, H19).
+        # One deadline for the exchange, every step of it included (sandhi 1.14.1; before it, bijli set each step's own
+        # beside it: 2.0.1, H19).
         sandhi_http_options_total_ms(opts, self.timeout_ms);
-        sandhi_http_options_connect_ms(opts, self.timeout_ms);
-        sandhi_http_options_read_ms(opts, self.timeout_ms);
-        sandhi_http_options_write_ms(opts, self.timeout_ms);
         sandhi_http_options_max_response_bytes(opts, _BJ_AI_MAX_READ);
         var resp = sandhi_http_post_opts_a(a, url, h, body, bn, opts);
         var kind = sandhi_http_err_kind(resp);

@@ -18,9 +18,9 @@
 # both back. Rust's public, resizable `Vec` fields and the per-step layout check that guarded them are gone (ADR 0002
 # row 2), as the 2D grid's: the fields are the arrays' addresses and nx·ny·nz their length. No step allocates. Each
 # component's update is one row kernel on the packed f64v_* verbs, every lane rounding Rust's operations in Rust's
-# order (port plan §9.3, probe p10), on lane multiples with a scalar tail (probe p19). The H components read only E and
-# the E components only H, so each phase's rows run in one pass over the grid. The file is time-domain only; bijli's
-# one harmonic convention, e^{+jωt}, is stated in src/complex.cyr's header. The shared helpers (the usize compares,
+# order (port plan §9.3, probe p10). The H components read only E and the E components only H, so each phase's rows run
+# in one pass over the grid. The file is time-domain only; bijli's one harmonic convention, e^{+jωt}, is stated in
+# src/complex.cyr's header. The shared helpers (the usize compares,
 # the E coefficients, the region and material checks) are src/fdtd2d.cyr's.
 
 private
@@ -84,20 +84,16 @@ public struct BjFdtd3d {
 
 # One row of a curl update: d[i] += k[i]·((a[i] − ap[i]) − (b[i] − bp[i])) for i < n, Rust's `f[i] += c[i] * (da −
 # db)` for each of the six components, on the packed f64v_sub, f64v_mul and f64v_add through the scratch rows w (the
-# inner difference) and w2 (the product) on the largest multiple of 4, then a scalar tail (probe p19). Each cell at a
-# range edge is rerun with an unbounded exponent between the multiply and the add (_bj_e_curl_fix; ADR 0002 row 18,
-# M6 part 4d), the 2D curl kernel's rule.
+# inner difference) and w2 (the product). Each cell at a range edge is rerun with an unbounded exponent between the
+# multiply and the add (_bj_e_curl_fix; ADR 0002 row 18, M6 part 4d), the 2D curl kernel's rule.
 fn _bj_fd3_curl(d: *f64, k: *f64, a: *f64, ap: *f64, b: *f64, bp: *f64, w: *f64, w2: *f64, n) {
-    var m = n & (0 - 4);
-    if (m > 0) {
-        f64v_sub(w, a, ap, m);
-        f64v_sub(w2, b, bp, m);
-        f64v_sub(w, w, w2, m);
-        f64v_mul(w2, k, w, m);
-        _bj_e_curl_fix(d, k, a, ap, b, bp, w, w2, m, 0);
-        f64v_add(d, d, w2, m);
-    }
-    for (var i = m; i < n; i = i + 1) { d[i] = _bj_e_curl_one(d[i], k[i], a[i], ap[i], b[i], bp[i], 0); }
+    if (n <= 0) { return 0; }
+    f64v_sub(w, a, ap, n);
+    f64v_sub(w2, b, bp, n);
+    f64v_sub(w, w, w2, n);
+    f64v_mul(w2, k, w, n);
+    _bj_e_curl_fix(d, k, a, ap, b, bp, w, w2, n, 0);
+    f64v_add(d, d, w2, n);
     return 0;
 }
 
@@ -396,7 +392,7 @@ fn _bj_fd3_zero(f: *f64, n) {
 # rounded once (ADR 0002 row 13, M6 part 4a). Give it back with BjFdtd3d_free. Mirrors `Fdtd3d::new`.
 #must_use
 public fn BjFdtd3d_new(nx, ny, nz, dx: f64, out: *BjFdtd3d): Result {
-    _bj_zero(out, sizeof(BjFdtd3d));
+    memset(out, 0, sizeof(BjFdtd3d));
     if ((nx >= 0 && nx < 3) || (ny >= 0 && ny < 3) || (nz >= 0 && nz < 3)) {
         var mn = nx;
         if (_bj_fd2_uge(mn, ny) == 1) { mn = ny; }
@@ -1112,12 +1108,12 @@ impl BjFdtd3d {
     # The total electromagnetic energy in the grid, Σ (½·ε_r·ε₀·|E|² + ½·μ_r·μ₀·|H|²) times dx³, each square summed
     # x, y, z and each cell's two terms added before the running sum, in Rust's order from +0. The cell terms run on
     # the packed verbs over the flat arrays in chunks of 256 through scratch rows on the stack (each lane Rust's
-    # operations in Rust's order; IEEE products commute), the running sum cell by cell, a scalar tail past the last
-    # lane multiple. It writes nothing of the grid's, so readers may call it at once.
+    # operations in Rust's order; IEEE products commute), the running sum cell by cell. It writes nothing of the
+    # grid's, so readers may call it at once.
     # Where a product or a sum leaves the normal range for finite fields, media and dx, the whole sum runs with an
     # unbounded exponent and its product with dx³ is rounded once (ADR 0002 row 18, M6 part 4f): each lane tests the
     # 2D grid's band on |E|² and ½·ε_r·ε₀, |H|² and ½·μ_r·μ₀ before their products (_bj_fd3_energy_scan), a lane
-    # outside it and the tail the exact test (_bj_fd3_energy_cell). Mirrors `Fdtd3d::total_energy`.
+    # outside it the exact test (_bj_fd3_energy_cell). Mirrors `Fdtd3d::total_energy`.
     #must_use
     public fn total_energy(self): f64 {
         var n = self.nx * self.ny * self.nz;
@@ -1140,13 +1136,12 @@ impl BjFdtd3d {
         var w3: *f64 = _bj_fd2_f64p(&sw + 4096);
         var e0: f64 = BJ_EPSILON_0;
         var m0: f64 = BJ_MU_0;
-        var packed = n & (0 - 4);
         var chunk = 256;
         var energy: f64 = 0.0;
         var edge = 0;
         var r = 0;
-        while (r < packed) {
-            var m = packed - r;
+        while (r < n) {
+            var m = n - r;
             if (m > chunk) { m = chunk; }
             f64v_mul(w1, ex + r, ex + r, m);
             f64v_mul(w2, ey + r, ey + r, m);
@@ -1169,25 +1164,6 @@ impl BjFdtd3d {
             f64v_add(w1, w1, w2, m);
             for (var j = 0; j < m; j = j + 1) { energy = energy + w1[j]; }
             r = r + m;
-        }
-        for (var i = packed; i < n; i = i + 1) {
-            var a: f64 = ex[i];
-            var b: f64 = ey[i];
-            var c: f64 = ez[i];
-            var e_sq: f64 = a * a + b * b + c * c;
-            var p: f64 = hx[i];
-            var q: f64 = hy[i];
-            var t: f64 = hz[i];
-            var h_sq: f64 = p * p + q * q + t * t;
-            var ke: f64 = 0.5 * eps[i];
-            var ke0: f64 = ke * e0;
-            var te: f64 = ke0 * e_sq;
-            var kh: f64 = 0.5 * mu[i];
-            var kh0: f64 = kh * m0;
-            var th: f64 = kh0 * h_sq;
-            var cell: f64 = te + th;
-            energy = energy + cell;
-            if (edge == 0) { edge = _bj_fd3_energy_cell(self, i); }
         }
         var ew = energy;
         var dw = dx;

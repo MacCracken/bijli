@@ -1,27 +1,21 @@
-# fmtf.cyr — f64 to text: the shortest round-trip digits, in Rust's Display and serde_json's forms.
+# fmtf.cyr — bounded text: BjText, f64 to text in Rust's and serde_json's forms, and the exact integers behind the
+# correctly rounded edges.
 #
-# Copied from impetus's src/fmtf.cyr (its ADR 0010) with the prefixes renamed (_im_ → _bj_): the bignum and the
-# digit generator are impetus's, line for line (keep the two in step). Both Rust printers bijli's text comes from
-# print the SHORTEST digits that parse back to the same double, choosing the closest to the exact value among them:
-# Rust's `Display` (core's Grisu with a Dragon fallback) and serde_json 1.0.154's zmij (Schubfach). They differ only
-# on an exact tie between two closest candidates: core rounds it up, zmij to the even digit. The digits come from
-# Burger & Dybvig's free-format algorithm ("Printing Floating-Point Numbers Quickly and Accurately", 1996) on a
-# small bignum: exact, with no tables. tests/golden/fmtf.tsv pins both forms against Rust over every binade, the
-# powers of ten, the ties and a seeded sweep.
-#
-# bijli's change is the output: a bounded text buffer (BjText below) instead of a growing string builder, so the
-# error record (src/error.cyr) and the log lines (src/log.cyr) format into fixed storage and nothing allocates.
-# One f64 needs at most 327 bytes in either form (the smallest subnormal is "0." + 323 zeros + "5" in Display).
+# The digits and the layouts are the stdlib's (lib/float_text.cyr, since cyrius 6.7.23): the shortest digits that parse
+# back to the same double, the closest to its exact value among them, a tie rounded up as Rust's core does it or to the
+# even digit as serde_json's zmij does. bijli's part is the output: a bounded text buffer (BjText below), so the error
+# record (src/error.cyr) and the log lines (src/log.cyr) format into fixed storage and nothing allocates. One f64
+# needs at most 327 bytes (the smallest subnormal is "0." + 323 zeros + "5" in Display). tests/golden/fmtf.tsv pins
+# every form against Rust over every binade, the powers of ten, the ties and a seeded sweep.
 #
 # Forms:
-# - `_bj_fmt_f64_debug` (bijli's, M1 part 3c): Rust's `{:?}` — exponential below 1e-4 and from 1e16, else positional
-#   with a fractional digit (`1.0`, `1e-5`, `1e16`), for the `{pos:?}` in trace_field_line's errors.
+# - `_bj_fmt_f64_debug`: Rust's `{:?}` — exponential below 1e-4 and from 1e16, else positional with a fractional digit
+#   (`1.0`, `1e-5`, `1e16`), for the `{pos:?}` in trace_field_line's errors.
 # - `_bj_fmt_f64_display`: Rust's `{}` — always positional, no ".0" (`100`, `0.1`, `-0`), `NaN`, `inf`, `-inf`.
-# - `_bj_fmt_f64_json`: serde_json — positional while the decimal exponent is in −5..=15, with ".0" on an integer
-#   (`100.0`, `0.00001`); otherwise `d.ddde±x` (`1e+16`, `1.5e-7`); `null` for NaN and ±∞.
-# - `_bj_fmt_f64_fixed` (bijli's, M2 part 1b): Rust's `{:.p}` — not the shortest digits but the exact value rounded
-#   half to even at p decimals (`1.0312` for 1.03125), for wave.rs's and beam.rs's `{ratio:.4}`. Its digits come from
-#   the same bignum: x·10^p, shifted, rounded, then divided down by 10^9.
+# - `_bj_fmt_f64_exp`: Rust's `{:e}` — `1e9`, `1.5e-3`, for Touchstone's writer.
+# - `_bj_fmt_f64_fixed`: Rust's `{:.p}` — not the shortest digits but the exact value rounded half to even at p decimals
+#   (`1.0312` for 1.03125), for wave.rs's and beam.rs's `{ratio:.4}`.
+# serde_json's form goes to the JSON documents directly (src/json.cyr).
 
 # ── BjText: a bounded text buffer ───────────────────────────────────────────────────
 # Three words: the buffer's address, its capacity in bytes, and the length written so far. The text is kept
@@ -322,7 +316,7 @@ fn _bj_bn_sub(a, b) {
     return 0;
 }
 
-# a := ⌊a / 2^k⌋, for k >= 0 (bijli's, for _bj_fmt_f64_fixed).
+# a := ⌊a / 2^k⌋, for k >= 0 (bijli's).
 fn _bj_bn_shr(a, k) {
     var n = load64(a);
     var q = k / 32;
@@ -341,14 +335,6 @@ fn _bj_bn_shr(a, k) {
     while (m > 0 && load64(a + m * 8) == 0) { m = m - 1; }
     store64(a, m);
     return 0;
-}
-
-# Bit i of a, 0 or 1 (bijli's).
-#must_use
-fn _bj_bn_bit(a, i): i64 {
-    var w = i / 32;
-    if (w >= load64(a)) { return 0; }
-    return (load64(a + 8 + w * 8) >> (i % 32)) & 1;
 }
 
 # 1 when a bit of a below bit i is set, else 0 (bijli's).
@@ -394,188 +380,18 @@ fn _bj_bitlen(x): i64 {
     return n;
 }
 
-# ── shortest digits (Burger & Dybvig, free format) ──────────────────────────────────
-
-# The shortest decimal digits of the positive finite double with bits `bits` that read back to it,
-# the closest to its exact value among them: writes the ASCII digits to `digits` (17 bytes is
-# enough) and returns (n, k) with value = 0.d1d2…dn × 10^k. When the exact value lies exactly
-# halfway between the two closest candidates, `tie_even` 0 takes the upper one (Rust's core
-# printer: 2^-25 is 2.9802322387695313e-8) and 1 the even one (serde_json's zmij: …5312e-8).
-fn _bj_shortest(bits, digits, tie_even) {
-    var be = (bits >> 52) & 0x7FF;
-    var f = bits & 0xFFFFFFFFFFFFF;
-    var e = 0 - 1074;
-    if (be != 0) {
-        f = f | 0x10000000000000;
-        e = be - 1075;
-    }
-    var asym = 0;
-    if (f == 0x10000000000000 && be > 1) { asym = 1; }
-    return _bj_shortest_fe(f, e, asym, digits, tie_even);
-}
-
-# bijli's (M7 part 1b-2): the digit generator of _bj_shortest for any binary format, so an f32 prints as its own
-# shortest digits. The value is f·2^e (f > 0, below 2^53); `asym` 1 when f is the format's smallest normal significand
-# above its least exponent, where the gap below the value is half the gap above. Returns (n, k) as _bj_shortest.
-fn _bj_shortest_fe(f, e, asym, digits, tie_even) {
-    # IEEE round-half-even on reading: the interval's ends belong to it when f is even.
-    var even = 1 - (f & 1);
-    var r[328];
-    var s[328];
-    var mp[328];
-    var mm[328];
-    var t[328];
-    if (e >= 0) {
-        if (asym == 0) {
-            _bj_bn_set(&r, f);
-            _bj_bn_shl(&r, e + 1);
-            _bj_bn_set(&s, 2);
-            _bj_bn_set(&mp, 1);
-            _bj_bn_shl(&mp, e);
-            _bj_bn_copy(&mm, &mp);
-        } else {
-            _bj_bn_set(&r, f);
-            _bj_bn_shl(&r, e + 2);
-            _bj_bn_set(&s, 4);
-            _bj_bn_set(&mp, 1);
-            _bj_bn_shl(&mp, e + 1);
-            _bj_bn_set(&mm, 1);
-            _bj_bn_shl(&mm, e);
-        }
-    } else {
-        if (asym == 0) {
-            _bj_bn_set(&r, f);
-            _bj_bn_shl(&r, 1);
-            _bj_bn_set(&s, 1);
-            _bj_bn_shl(&s, 1 - e);
-            _bj_bn_set(&mp, 1);
-            _bj_bn_set(&mm, 1);
-        } else {
-            _bj_bn_set(&r, f);
-            _bj_bn_shl(&r, 2);
-            _bj_bn_set(&s, 1);
-            _bj_bn_shl(&s, 2 - e);
-            _bj_bn_set(&mp, 2);
-            _bj_bn_set(&mm, 1);
-        }
-    }
-    # k = ⌈log10(v) − 1e-10⌉ from the binary exponent: never too large, at most one too small
-    # (the fixup below adds the one).
-    var lg: f64 = f64_from(e + _bj_bitlen(f) - 1);
-    var est: f64 = lg * 0.30102999566398114 - 0.0000000001;
-    var k = f64_to(f64_ceil(est));
-    if (k >= 0) {
-        _bj_bn_mul_pow10(&s, k);
-    } else {
-        _bj_bn_mul_pow10(&r, 0 - k);
-        _bj_bn_mul_pow10(&mp, 0 - k);
-        _bj_bn_mul_pow10(&mm, 0 - k);
-    }
-    _bj_bn_sum(&t, &r, &mp);
-    var c = _bj_bn_cmp(&t, &s);
-    if ((even == 1 && c >= 0) || (even == 0 && c > 0)) {
-        _bj_bn_mul_small(&s, 10);
-        k = k + 1;
-    }
-    var n = 0;
-    while (1) {
-        _bj_bn_mul_small(&r, 10);
-        _bj_bn_mul_small(&mp, 10);
-        _bj_bn_mul_small(&mm, 10);
-        var d = 0;
-        while (_bj_bn_cmp(&r, &s) >= 0) {
-            _bj_bn_sub(&r, &s);
-            d = d + 1;
-        }
-        var lo = _bj_bn_cmp(&r, &mm);
-        var tc1 = 0;
-        if (lo < 0 || (even == 1 && lo == 0)) { tc1 = 1; }
-        _bj_bn_sum(&t, &r, &mp);
-        var hi = _bj_bn_cmp(&t, &s);
-        var tc2 = 0;
-        if (hi > 0 || (even == 1 && hi == 0)) { tc2 = 1; }
-        if (tc1 == 0 && tc2 == 0) {
-            store8(digits + n, 48 + d);
-            n = n + 1;
-        } else {
-            if (tc1 == 1 && tc2 == 1) {
-                # Both neighbours read back: the closer one, 2r against s; a tie per `tie_even`.
-                _bj_bn_copy(&t, &r);
-                _bj_bn_shl(&t, 1);
-                var half = _bj_bn_cmp(&t, &s);
-                if (half > 0) { d = d + 1; }
-                if (half == 0 && (tie_even == 0 || (d & 1) == 1)) { d = d + 1; }
-            } elif (tc2 == 1) {
-                d = d + 1;
-            }
-            store8(digits + n, 48 + d);
-            n = n + 1;
-            return (n, k);
-        }
-    }
-    return (n, k);
-}
-
 # ── formatting ──────────────────────────────────────────────────────────────────────
 
-# Appends `count` copies of byte c.
-fn _bj_tx_repeat(t, c, count) {
-    for (var i = 0; i < count; i = i + 1) { _bj_tx_putc(t, c); }
-    return 0;
-}
-
-# Appends digits [from, to) of `digits`.
-fn _bj_tx_digits(t, digits, from, to) {
-    for (var i = from; i < to; i = i + 1) { _bj_tx_putc(t, load8(digits + i)); }
-    return 0;
-}
-
-# Appends 0.d1…dn × 10^k positionally: "123.45", "0.00012", "12300". With `int_suffix` 1, an integer gets ".0"
-# (serde_json's form).
-fn _bj_tx_positional(t, digits, n, k, int_suffix) {
-    if (k <= 0) {
-        _bj_tx_putc(t, 48);
-        _bj_tx_putc(t, 46);
-        _bj_tx_repeat(t, 48, 0 - k);
-        _bj_tx_digits(t, digits, 0, n);
-        return 0;
-    }
-    if (k >= n) {
-        _bj_tx_digits(t, digits, 0, n);
-        _bj_tx_repeat(t, 48, k - n);
-        if (int_suffix == 1) {
-            _bj_tx_putc(t, 46);
-            _bj_tx_putc(t, 48);
-        }
-        return 0;
-    }
-    _bj_tx_digits(t, digits, 0, k);
-    _bj_tx_putc(t, 46);
-    _bj_tx_digits(t, digits, k, n);
+# Appends the n bytes at p.
+fn _bj_tx_bytes(t, p, n) {
+    for (var i = 0; i < n; i = i + 1) { _bj_tx_putc(t, load8(p + i)); }
     return 0;
 }
 
 # Appends x as Rust's `Display` (`{}`) writes an f64. Mirrors `<f64 as Display>::fmt`.
 fn _bj_fmt_f64_display(t, x: f64) {
-    var bits = _bj_bits(x);
-    if (x != x) {
-        _bj_tx_cstr(t, "NaN");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag == 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "inf");
-        return 0;
-    }
-    if (mag == 0) {
-        _bj_tx_putc(t, 48);
-        return 0;
-    }
-    var digits[24];
-    var n, k = _bj_shortest(mag, &digits, 0);
-    _bj_tx_positional(t, &digits, n, k, 0);
-    return 0;
+    var b[328];
+    return _bj_tx_bytes(t, &b, fmt_float_display_buf(x, &b));
 }
 
 # Appends x as Rust's `Debug` (`{:?}`) writes an f64 (core's `float_to_general_debug`): the shortest digits as Display,
@@ -583,38 +399,8 @@ fn _bj_fmt_f64_display(t, x: f64) {
 # positional with at least one fractional digit (`1.0`, `0.1`); `NaN`, `inf`, `-inf`, `0.0`, `-0.0`. Mirrors
 # `<f64 as Debug>::fmt`.
 fn _bj_fmt_f64_debug(t, x: f64) {
-    var bits = _bj_bits(x);
-    if (x != x) {
-        _bj_tx_cstr(t, "NaN");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag == 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "inf");
-        return 0;
-    }
-    if (mag == 0) {
-        _bj_tx_cstr(t, "0.0");
-        return 0;
-    }
-    var digits[24];
-    var n, k = _bj_shortest(mag, &digits, 0);
-    var ax: f64 = _bj_from_bits(mag);
-    var lo: f64 = 0.0001;
-    var hi: f64 = 10000000000000000.0;
-    if (ax < lo || ax >= hi) {
-        _bj_tx_putc(t, load8(&digits));
-        if (n > 1) {
-            _bj_tx_putc(t, 46);
-            _bj_tx_digits(t, &digits, 1, n);
-        }
-        _bj_tx_putc(t, 101);
-        _bj_tx_i64(t, k - 1);
-        return 0;
-    }
-    _bj_tx_positional(t, &digits, n, k, 1);
-    return 0;
+    var b[24];
+    return _bj_tx_bytes(t, &b, fmt_float_debug_buf(x, &b));
 }
 
 # Appends x as Rust's `LowerExp` (`{:e}`) writes an f64 (core's `float_to_exponential_common_shortest`): the shortest
@@ -622,31 +408,18 @@ fn _bj_fmt_f64_debug(t, x: f64) {
 # `5e-324`); `0e0`, `-0e0`, `inf`, `-inf`, `NaN`. Touchstone's writer prints every number this way (M4 part 1c-2).
 # Mirrors `<f64 as LowerExp>::fmt`.
 fn _bj_fmt_f64_exp(t, x: f64) {
-    var bits = _bj_bits(x);
-    if (x != x) {
-        _bj_tx_cstr(t, "NaN");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag == 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "inf");
-        return 0;
-    }
-    if (mag == 0) {
-        _bj_tx_cstr(t, "0e0");
-        return 0;
-    }
+    if (_bj_is_finite(x) == 0) { return _bj_fmt_f64_debug(t, x); }
+    if (_bj_bits(x) < 0) { _bj_tx_putc(t, 45); }
     var digits[24];
-    var n, k = _bj_shortest(mag, &digits, 0);
+    var e10 = 0;
+    var n = fmt_float_digits_buf(x, &digits, 0, &e10);       # |x|'s; one digit, 0, for a zero
     _bj_tx_putc(t, load8(&digits));
     if (n > 1) {
         _bj_tx_putc(t, 46);
-        _bj_tx_digits(t, &digits, 1, n);
+        _bj_tx_bytes(t, &digits + 1, n - 1);
     }
     _bj_tx_putc(t, 101);
-    _bj_tx_i64(t, k - 1);
-    return 0;
+    return _bj_tx_i64(t, e10);
 }
 
 # Appends a Rust `[f64; 3]` as its Debug writes it: "[a, b, c]", each element in f64 Debug form. Mirrors
@@ -662,163 +435,11 @@ fn _bj_fmt_f64x3_debug(t, p: *f64) {
     return 0;
 }
 
-# Appends x as Rust's `{x:.p}` writes an f64 (core's `float_to_decimal_common_exact`), for 0 ≤ p ≤ 17: x = m·2^e
-# exactly, so N = m·10^p·2^e rounded half to even is an integer, written with a point p digits from its right and at
-# least one digit before it (`0.0001`, `10.0000`, `1000000000000000052504760255204420248704468581108159154915854115…`).
-# The sign stays on a zero and on a value that rounds to zero (`-0.0000`); `NaN`, `inf`, `-inf`. Mirrors
-# `format!("{x:.p}")`.
+# Appends x as Rust's `{x:.p}` writes an f64 (core's `float_to_decimal_common_exact`), for 0 ≤ p ≤ 17: the exact value
+# rounded half to even at p decimals, at least one digit before the point (`0.0001`, `10.0000`,
+# `1000000000000000052504760255204420248704468581108159154915854115…`). The sign stays on a zero and on a value that
+# rounds to zero (`-0.0000`); `NaN`, `inf`, `-inf`. Mirrors `format!("{x:.p}")`.
 fn _bj_fmt_f64_fixed(t, x: f64, prec) {
-    var bits = _bj_bits(x);
-    if (x != x) {
-        _bj_tx_cstr(t, "NaN");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag == 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "inf");
-        return 0;
-    }
-    var be = mag >> 52;
-    var m = mag & 0xFFFFFFFFFFFFF;
-    var e = 0 - 1074;
-    if (be != 0) {
-        m = m | 0x10000000000000;
-        e = be - 1075;
-    }
-    var a[328];
-    _bj_bn_set(&a, m);
-    _bj_bn_mul_pow10(&a, prec);
-    if (e >= 0) { _bj_bn_shl(&a, e); }
-    if (e < 0) {
-        var s = 0 - e;
-        var half = _bj_bn_bit(&a, s - 1);
-        var below = _bj_bn_any_below(&a, s - 1);
-        _bj_bn_shr(&a, s);
-        if (half == 1 && (below == 1 || _bj_bn_bit(&a, 0) == 1)) {
-            var one[328];
-            var up[328];
-            _bj_bn_set(&one, 1);
-            _bj_bn_sum(&up, &a, &one);
-            _bj_bn_copy(&a, &up);
-        }
-    }
-    # N's digits, least significant first, at least p + 1 of them.
-    var rev[352];
-    var n = 0;
-    while (load64(&a) != 0) {
-        var r = _bj_bn_divmod_small(&a, 1000000000);
-        for (var j = 0; j < 9; j = j + 1) {
-            store8(&rev + n, 48 + r % 10);
-            r = r / 10;
-            n = n + 1;
-        }
-    }
-    while (n > 0 && load8(&rev + n - 1) == 48) { n = n - 1; }
-    while (n < prec + 1) {
-        store8(&rev + n, 48);
-        n = n + 1;
-    }
-    var i = n - 1;
-    while (i >= prec) {
-        _bj_tx_putc(t, load8(&rev + i));
-        i = i - 1;
-    }
-    if (prec > 0) {
-        _bj_tx_putc(t, 46);
-        while (i >= 0) {
-            _bj_tx_putc(t, load8(&rev + i));
-            i = i - 1;
-        }
-    }
-    return 0;
-}
-
-# Appends x as serde_json 1.0.154 writes an f64 (zmij's format). Mirrors `serde_json::to_string(&x)`.
-fn _bj_fmt_f64_json(t, x: f64) {
-    var bits = _bj_bits(x);
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag >= 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "null");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    if (mag == 0) {
-        _bj_tx_cstr(t, "0.0");
-        return 0;
-    }
-    var digits[24];
-    var n, k = _bj_shortest(mag, &digits, 1);
-    var ex = k - 1;
-    if (ex >= 0 - 5 && ex <= 15) {
-        _bj_tx_positional(t, &digits, n, k, 1);
-        return 0;
-    }
-    _bj_tx_putc(t, load8(&digits));
-    if (n > 1) {
-        _bj_tx_putc(t, 46);
-        _bj_tx_digits(t, &digits, 1, n);
-    }
-    _bj_tx_putc(t, 101);
-    if (ex >= 0) {
-        _bj_tx_putc(t, 43);
-        _bj_tx_i64(t, ex);
-    } else {
-        _bj_tx_putc(t, 45);
-        _bj_tx_i64(t, 0 - ex);
-    }
-    return 0;
-}
-
-# Appends the f32 value x (an f32 widened to f64, which is exact) as serde_json 1.0.154 writes an f32 (zmij's format,
-# bijli's, M7 part 1b-2): the shortest digits that read back to the same f32, the closest to its value among them, a
-# tie to the even digit (2097152.25 is 2097152.2); positional while the decimal exponent is in −6..=12, with ".0" on
-# an integer (`16777216.0`, `0.000001`), otherwise `d.ddde±x` (`1e-7`, `3.4028235e+38`); `null` for NaN and ±∞.
-# Mirrors `serde_json::to_string(&x)` for an f32.
-fn _bj_fmt_f32_json(t, x: f64) {
-    var bits = _bj_bits(x);
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag >= 0x7FF0000000000000) {
-        _bj_tx_cstr(t, "null");
-        return 0;
-    }
-    if (bits < 0) { _bj_tx_putc(t, 45); }
-    if (mag == 0) {
-        _bj_tx_cstr(t, "0.0");
-        return 0;
-    }
-    # x = m·2^er exactly; as an f32, f·2^e with f below 2^24 and e at least −149 (the low bits of m are zero).
-    var be = mag >> 52;
-    var m = (mag & 0xFFFFFFFFFFFFF) | 0x10000000000000;
-    var er = be - 1075;
-    if (be == 0) {
-        m = mag;
-        er = 0 - 1074;
-    }
-    var e = er + 29;
-    if (e < 0 - 149) { e = 0 - 149; }
-    var f = m >> (e - er);
-    var asym = 0;
-    if (f == 0x800000 && e > 0 - 149) { asym = 1; }
-    var digits[24];
-    var n, k = _bj_shortest_fe(f, e, asym, &digits, 1);
-    var ex = k - 1;
-    if (ex >= 0 - 6 && ex <= 12) {
-        _bj_tx_positional(t, &digits, n, k, 1);
-        return 0;
-    }
-    _bj_tx_putc(t, load8(&digits));
-    if (n > 1) {
-        _bj_tx_putc(t, 46);
-        _bj_tx_digits(t, &digits, 1, n);
-    }
-    _bj_tx_putc(t, 101);
-    if (ex >= 0) {
-        _bj_tx_putc(t, 43);
-        _bj_tx_i64(t, ex);
-    } else {
-        _bj_tx_putc(t, 45);
-        _bj_tx_i64(t, 0 - ex);
-    }
-    return 0;
+    var b[328];
+    return _bj_tx_bytes(t, &b, fmt_float_fixed_buf(x, &b, prec));
 }

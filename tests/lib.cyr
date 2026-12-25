@@ -9,8 +9,6 @@
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
 include "src/crmath.cyr"
-include "src/crmath_k_data.cyr"
-include "src/crmath_k.cyr"
 include "src/crmath_kx.cyr"
 include "src/crmath_mono.cyr"
 include "src/crmath_ux_data.cyr"

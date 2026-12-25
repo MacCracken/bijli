@@ -20,11 +20,9 @@ A function the rules would name otherwise is in FN_RENAMES; anything else needs 
 (an ADR 0002 change, say). Every Rust 1.2.0 source file must be in MODULES, PENDING_MODULES (a later milestone) or
 NOT_APPLICABLE_MODULES.
 
-It also checks two things the port relies on:
+It also checks one thing the port relies on:
 - tests/lib.cyr includes `[lib] modules` in cyrius.cyml, in order, and there is no `[test] modules`: tests see
-  exactly the library, each src/ file as a file of its own (port-parity.md §8; impetus's tests/lib_*.cyr pattern);
-- no `s.f = g(.., t.e, ..)` where g returns a struct and t.e is struct-typed (impetus's scan of the open cyrius
-  field-store defect).
+  exactly the library, each src/ file as a file of its own (port-parity.md §8; impetus's tests/lib_*.cyr pattern).
 Exits 1 on a missing item, an EXCEPTIONS entry that names no Rust item, a file unaccounted for, or a failed check.
 
 The record (M8 part 3): docs/development/surface-parity.md lists every Rust item beside its Cyrius name, or its
@@ -68,7 +66,7 @@ FN_RENAMES = {"init": "bj_log_init", "init_with_level": "bj_log_init_with_level"
               "check_radial_distance": "_bj_check_radial_distance",
               "Material::lossless_optical_constants": "_bj_material_lossless_optical_constants",
               # A generic struct's methods are generic functions over `*BjGpuFdtd2d<B>`: cyrius refuses a generic impl
-              # header, `impl<B> T<B>` (6.7.17; probe p20).
+              # header, `impl<B> T<B>` (still at 6.7.24; probe p20).
               **{f"GpuFdtd2d::{m}": f"BjGpuFdtd2d_{m}"
                  for m in ("step_once", "add_source", "run", "time", "read_ez", "read_hx", "read_hy")}}
 # Rust's `JonesMatrix.m: [[Complex; 2]; 2]` is four BjComplex fields (a tuple's slots are 8 bytes).
@@ -179,53 +177,6 @@ def lib_sync():
     if mirror != lists["lib"]:
         return [f"tests/lib.cyr includes {mirror}, not [lib] modules {lists['lib']}"]
     return []
-
-
-def field_store_scan():
-    """No `s.f = g(.., t.e, ..)` where g returns a struct and t.e is struct-typed (cyrius
-    docs/development/issues/2026-11-09-field-store-of-struct-call-copies-a-field-argument.md): bind the call to a
-    local first. Types come from struct fields, fn parameters, `var x: T` and `self` in an impl."""
-    files = sorted(list((root / "src").glob("*.cyr")) + list((root / "tests").glob("*.*cyr")))
-    texts = {f: f.read_text() for f in files}
-    fields = {}
-    for text in texts.values():
-        for m in re.finditer(r"^struct (\w+)\s*\{(.*?)\}", text, re.M | re.S):
-            fields[m.group(1)] = dict(re.findall(r"(\w+)\s*:\s*\*?(\w+)\s*;", m.group(2)))
-    sret = set()
-    for text in texts.values():
-        for m in re.finditer(r"^\s*(?:public |pub )?fn (\w+)\([^)]*\)\s*:\s*(\w+)\s*\{", text, re.M):
-            if m.group(2) in fields:
-                sret.add(m.group(1))
-    store = re.compile(r"([a-z_]\w*(?:\.\w+)+)\s*=\s*(\w+)\(([^;]*)\);")
-    ref = re.compile(r"\b([a-z_]\w*)((?:\.[a-z_]\w*)+)\b(?!\s*\()")
-    out = []
-    for f, text in texts.items():
-        types, impl = {}, None
-        for i, line in enumerate(text.split("\n"), 1):
-            m = re.match(r"^impl (\w+)", line)
-            if m:
-                impl = m.group(1)
-            elif line.startswith("}"):
-                impl = None
-            m = re.match(r"^\s*(?:public |pub )?fn \w+\(([^)]*)\)", line)
-            if m:
-                types = dict(re.findall(r"(\w+)\s*:\s*\*?(\w+)", m.group(1)))
-                if impl:
-                    types["self"] = impl
-            for name, ty in re.findall(r"\bvar (\w+)\s*:\s*\*?(\w+)", line):
-                types[name] = ty
-            for sm in store.finditer(line):
-                if sm.group(2) not in sret:
-                    continue
-                for base, chain in ref.findall(sm.group(3)):
-                    ty = types.get(base)
-                    for name in chain.split(".")[1:]:
-                        ty = fields.get(ty, {}).get(name)
-                    if ty in fields:
-                        out.append(f"{f.relative_to(root)}:{i}: a struct call with a struct-field argument stored into "
-                                   f"a field (cyrius 6.7.18 misstores it; bind to a local): {line.strip()[:90]}")
-                        break
-    return out
 
 
 def expected(module, kind, owner, name, has_self):
@@ -352,7 +303,6 @@ def main() -> int:
         if key not in used:
             problems.append(f"EXCEPTIONS entry {key!r} names no Rust item of a ported module")
     problems += lib_sync()
-    problems += field_store_scan()
     text = render_record(record, ok)
     if WRITE:
         RECORD.write_text(text)

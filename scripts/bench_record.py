@@ -32,6 +32,12 @@ BASELINE_NOTE = (
     "noise is read as parity (port plan §5 P4)."
 )
 
+# The Cyrius column's run: rewrite it with the column.
+CYRIUS_NOTE = (
+    "bijli 2.0.1 on cyrius 6.7.18, 2026-11-18, with nothing else running. 2.1.0 was measured beside 2.0.1 on a loaded "
+    "machine, so its rows are ratios to these, in docs/development/port-parity.md §153."
+)
+
 # criterion group -> milestone (port plan §4.1); fdtd splits by bench name.
 GROUP_MILESTONE = {
     "field": "M1", "maxwell": "M1", "charge": "M1",
@@ -84,7 +90,7 @@ EXTRA = {
     "circuit/resistance_parallel_triples_1600": "4,800 values whose reciprocals cancel exactly, decided by the "
         "fixed-point tier (src/crmath_edge.cyr, 2.0.1 H18)",
     "json/charge_visualization_from_json_halfway": "1,000 charges whose numbers all sit on f32 halfway values, " \
-        "each found through the number index (src/json.cyr, 2.0.1 H17)",
+        "each compared with its own text (src/json.cyr, 2.0.1 H17)",
     "fdtd/gpu_fdtd2d_step_100x100_cpu": "GpuFdtd2d on BjCpuBackend: fdtd/2d_step_100x100_tm through the trait (M6 3)",
 }
 
@@ -182,6 +188,8 @@ def main() -> int:
         "> §0.1): a slow row is a finding to file with its numbers.",
         "",
         f"**Rust column**: Rust 1.2.0's bench-history.csv (scripts/rust_1_2_0.json), run `{BASELINE}` at {BASELINE_NOTE}",
+        "",
+        f"**Cyrius column**: {CYRIUS_NOTE}",
         "",
         f"**{len(benches)} Rust benches:** {counts['twinned']} twinned, {counts['na']} not applicable, "
         f"{counts['pending']} pending.",

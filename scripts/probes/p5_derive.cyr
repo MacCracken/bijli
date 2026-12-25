@@ -37,5 +37,11 @@ fn main(): i64 {
     fmt_hex0x(back.q_sca); println("");
     var e0: *Complex = vec_get(back.a, 0);
     fmt_hex0x(e0.im); println("");
+    # The other decoder, over bayan's parsed document: before cyrius 6.7.19 its Vec<struct> field came back empty.
+    var pairs: *MieLike = MieLike_from_json(bayan_json_parse(js));
+    print_num(vec_len(pairs.a)); println("");
+    fmt_hex0x(pairs.q_sca); println("");
+    var e1: *Complex = vec_get(pairs.a, 0);
+    fmt_hex0x(e1.im); println("");
     return 0;
 }

@@ -6,11 +6,12 @@ retired on 2026-11-16, and the rows are frozen data. This directory holds what t
 - **`validate.py`, the reference model.** It recomputes every golden row from a Python transcription of Rust 1.2.0's
   semantics (glibc's libm through `ctypes` where the oracle reached glibc; MPFR for the corrected oracle) and checks
   the frozen generated sources. `--write` writes the corrected-oracle files (`<module>.cr.tsv`), the ADR 0002
-  mappings (`<module>.adr.tsv`) and the correctly rounded tables.
+  mappings (`<module>.adr.tsv`), the correctly rounded tables and the tests' two data files.
 - **New rows** come from Python emitters here (the first with M6 part 2b): an emitter builds a module's inputs, takes
   each expected output from validate.py's transcription, and appends the rows with its `wire()` (format 1, below).
   A row then compares two implementations, the Python transcription and the Cyrius port, which must agree.
-- **The correctly rounded tables** (`crtables.py`, `crtables_k.py`) and **`cr_verify.py`**, which checks each
+- **The correctly rounded tables** (`crtables.py`), **the hard rounding cases** (`rounding_cases.py`: published ones
+  and the hardest of a seeded search, with MPFR's answers) and **`cr_verify.py`**, which checks each
   primitive against MPFR and exact values beyond the corpus.
 
 ```sh
@@ -66,12 +67,14 @@ The table's emitters are the retired Rust generator's, kept in git history (`git
 | `wave` | M2 (parts 1b, 2c-1, 2c-3, 2d-1, 2d-2a, 2d-2b, 2d-2c) | 79,138 (+ 1 corrected) | `src/m_wave.rs` (field.rs's vectors, material.tsv's materials) | `src/wave_data.cyr`, the dipole constants of ADR 0002 row 22 (`validate.py`'s `render_wave_data`: Cin(2π) by its series, π by Machin's formula checked against MPFR, η₀ from BJ_MU_0 and BJ_EPSILON_0, in rational arithmetic) |
 | (correctly rounded tables) | M1 | — | — | `src/crmath_data.cyr` (`crtables.py`, written and checked by `validate.py`) |
 | (2/π for the angle past DBL_MAX, bijli's) | M1 (part 5d-3), M3 (part 2d-3c: 176 chunks, for phases to 2^4199) | — | — | `src/crmath_ux_data.cyr` (`crtables.py`'s `render_ux`, from π to 5,100 bits checked against MPFR) |
-| (correctly rounded tables, kimiya's) | M1 | — | — | `src/crmath_k_data.cyr` (`crtables_k.py`, written and checked by `validate.py`) |
+| (hard rounding cases, for `tests/crmath.tcyr` and `tests/crmath_bijli.tcyr`) | 2.1.0 | — | — | `tests/rounding_data.cyr` (`rounding_cases.py`, written and checked by `validate.py`) |
+| (the long Mie series' coefficients, for `tests/scattering.tcyr`) | 2.1.0 | — | — | `tests/mie_data.cyr` (`validate.py`'s `render_mie_data`: 21 of the corpus's 27 series of more than 128 terms, by a digest that sees every sign) |
 
-Beyond the corpus, `cr_verify.py` checks each correctly rounded primitive (kimiya's expm1 among them since M2 part
-2a-1) against MPFR on seeded argument sets, natively and under qemu-aarch64 (`python3 -I -B
-scripts/oracle/cr_verify.py . --n 100000 --aarch64`, after `cyrius distlib`). `tan_slow` calls tan's fixed-point path
-directly, so the path the rounding test rarely reaches is checked on arguments of its own. Its exact families
+Beyond the corpus, `cr_verify.py` checks each correctly rounded primitive (ganita's, through src/mathx.cyr, and bijli's
+sinh and cosh) against MPFR on seeded argument sets, natively and under qemu-aarch64 (`python3 -I -B
+scripts/oracle/cr_verify.py . --n 100000 --aarch64`, after `cyrius distlib`). Its `sin_fx`, `cos_fx`, `tan_fx` and
+`atan2_fx` families check the fixed-point references of `tests/fixed.cyr`, which the tests compare ganita's functions
+with. Its exact families
 (`cr_verify.py . exact`) check src/crmath_kx.cyr's copy of kimiya's correctly rounded monomials, square roots and
 unbounded-exponent operations against exact values (Python's Fraction and an integer square root), not MPFR. Its
 `r2_below` family (an exact family, M1 part 5d-1) checks src/crmath_cmp.cyr's exact Σ (aᵢ − bᵢ)² < 10^-p against

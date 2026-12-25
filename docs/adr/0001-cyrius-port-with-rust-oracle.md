@@ -2,7 +2,15 @@
 
 **Status**: Accepted (2026-11-11, at M0 step 2 of the [port plan](../development/bijli-port-plan.md)). Its oracle
 clause (`rust-old/` kept, the corpus written by running it) is superseded by [ADR 0003](0003-retire-the-rust-tree.md)
-(2026-11-16): the Rust tree is retired, the corpus frozen, and validate.py the reference model.
+(2026-11-16): the Rust tree is retired, the corpus frozen, and validate.py the reference model. Its accuracy clause is
+amended for 2.1.0 (2026-12-24): the binary64 exp, expm1, ln, log10, sin, cos, sincos, tan, asin, acos, atan, atan2,
+hypot and pow are the stdlib's correctly rounded functions (`ganita_f64_*_cr`, in ganita since cyrius 6.7.19), and
+bijli's copies of impetus's, kimiya's and its own are gone. They agreed with ganita's on every result of 650,000
+argument pairs that is a number in both, and on the whole corpus (row 50 of ADR 0002 has what changes with a NaN).
+src/crmath*.cyr keeps what ganita has not: sinh and cosh, the unbounded exponent, and the exact forms. Two of the
+Negative consequences below are gone with it: the third copy of the primitives, and the closure's captured floats,
+which keep their type since cyrius 6.7.19.
+
 Plan §0.3's decisions: D1 the `1.2.0` tag at `c95fd30`, which includes the 3D CPML; D3 e^{+jωt}
 with IEEE handedness; D5 derive writers with hand-written readers.
 **Date**: 2026-11-11
@@ -82,7 +90,8 @@ and nothing in it is edited.
   - A third copy of the correctly rounded primitives exists until the shared module (plan §10 G1)
     lands upstream.
   - Large grids need explicit `*_free` calls: the Cyrius API isn't RAII. freelist returns their
-    memory (blocks over 4 KB are munmapped), and `defer` keeps tests tidy.
+    memory (blocks over 4 KB are munmapped; since cyrius 6.7.22 those up to
+    256 KB are kept for reuse, at most 2 MB in all), and `defer` keeps tests tidy.
   - Closure callbacks must rebind captured floats as typed locals (plan §2), a trap no sibling
     met.
 - **Neutral**

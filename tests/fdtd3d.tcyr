@@ -807,7 +807,8 @@ fn main() {
     BjFdtd3d_free(&ro2);
 
     # ADR 0002 row 18 (M6 part 4d): a cell whose curl update leaves the normal range runs it with an unbounded
-    # exponent, in a row's packed part and its scalar tail. The expectations are validate.py's model of the port.
+    # exponent, in a row's groups of four and its last cells alike. The expectations are validate.py's model of the
+    # port.
     test_group("cyrius_update_edges");
     var mxv: f64 = _bj_from_bits(0x7fefffffffffffff);
     var nmx: f64 = -mxv;

@@ -17,8 +17,9 @@
 # dist/bijli.cyr holds): the bundle is `private` and these entry points are bijli-internal, so a consumer of
 # dist/bijli.cyr can't call them, but a file of internals only has no marker and can be included on its own.
 # scripts/oracle/cr_verify.py builds it, runs it natively and under qemu-aarch64, and compares every result with MPFR.
-# `tan_slow` calls tan's fixed-point path directly (finite |x| ≥ 2^-27 only), so the path the rounding test rarely
-# reaches is checked on arguments of its own.
+# exp, exp_m1, ln, log10, sin, cos, tan, asin, acos, atan, atan2, hypot and pow are the stdlib's (ganita), through
+# src/mathx.cyr as bijli calls them. `sin_fx`, `cos_fx`, `tan_fx` and `atan2_fx` are the tests' fixed-point references
+# (tests/fixed.cyr), so what `cyrius test` compares ganita with is checked against MPFR too.
 include "lib/syscalls.cyr"
 include "lib/string.cyr"
 include "lib/alloc.cyr"
@@ -31,8 +32,6 @@ include "lib/ganita.cyr"
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
 include "src/crmath.cyr"
-include "src/crmath_k_data.cyr"
-include "src/crmath_k.cyr"
 include "src/crmath_kx.cyr"
 include "src/crmath_mono.cyr"
 include "src/crmath_ux_data.cyr"
@@ -43,6 +42,7 @@ include "src/crmath_vx.cyr"
 include "src/fmtf.cyr"
 include "src/crmath_gamma.cyr"
 include "src/crmath_edge.cyr"
+include "tests/fixed.cyr"
 
 # The value of hex digit byte c (lowercase).
 fn _hexv(c): i64 {
@@ -363,7 +363,10 @@ fn _call(fp, fl, w): i64 {
     elif (_is(fp, fl, "sinh_slow") == 1) { r = _bj_cr_sinh_slow(x); }
     elif (_is(fp, fl, "cosh_slow") == 1) { r = _bj_cr_cosh_slow(x); }
     elif (_is(fp, fl, "tan") == 1) { r = _bj_tan(x); }
-    elif (_is(fp, fl, "tan_slow") == 1) { r = _bj_cr_tan_slow(x); }
+    elif (_is(fp, fl, "sin_fx") == 1) { r = _fx_sin_cos(x, 1); }
+    elif (_is(fp, fl, "cos_fx") == 1) { r = _fx_sin_cos(x, 0); }
+    elif (_is(fp, fl, "tan_fx") == 1) { r = _fx_tan(x); }
+    elif (_is(fp, fl, "atan2_fx") == 1) { r = _fx_atan2(x, y); }
     elif (_is(fp, fl, "mono") == 1) {
         # mono nn nd f1 … f(nn) d1 … d(nd): the factors from word 2 on
         var nn = load64(w);

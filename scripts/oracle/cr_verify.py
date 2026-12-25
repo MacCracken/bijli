@@ -98,7 +98,7 @@ def unary_args(name, rng, count):
         # The thresholds: the tiny shortcut, the small-|x| fast path's end, overflow, the −1 saturation.
         for e in (2.0 ** -54, 2.0 ** -27, 2.0 ** -9, 0.5, 1.0, 709.78, 710.0, 36.04, 37.43, 38.0):
             xs += around(e) + around(-e)
-    elif name in ("tan", "tan_slow"):
+    elif name in ("tan", "tan_fx", "sin_fx", "cos_fx"):
         xs += [rng.uniform(-7.0, 7.0) for _ in range(share)]
         xs += [rng.uniform(-1e6, 1e6) for _ in range(share // 2)]
         xs += [rng.uniform(-1.0, 1.0) * 2.0 ** rng.randint(-60, 1023) for _ in range(share // 2)]
@@ -122,7 +122,7 @@ def unary_args(name, rng, count):
     xs += [rand_double(rng) for _ in range(count - len(xs))]
     if name in ("sinh_slow", "cosh_slow"):    # the fixed-point path's domain: finite, 2^-26 ≤ |x| < 711
         xs = [x for x in xs if x == x and 2.0 ** -26 <= abs(x) < 711.0]
-    if name == "tan_slow":    # the fixed-point path's domain: finite, |x| ≥ 2^-27
+    if name in ("sin_fx", "cos_fx", "tan_fx"):    # the fixed point's domain: finite, |x| ≥ 2^-27
         xs = [x for x in xs if x == x and 2.0 ** -27 <= abs(x) < float("inf")]
     return [(x,) for x in xs[:count]]
 
@@ -130,7 +130,7 @@ def unary_args(name, rng, count):
 def binary_args(name, rng, count):
     pairs = [(a, b) for a in SPECIALS for b in SPECIALS]
     share = count // 3
-    if name == "atan2":
+    if name in ("atan2", "atan2_fx"):
         pairs += [(rng.uniform(-1, 1), rng.uniform(-1, 1)) for _ in range(share)]
     elif name == "hypot":
         pairs += [(rng.uniform(-1e3, 1e3), rng.uniform(-1e3, 1e3)) for _ in range(share)]
@@ -144,6 +144,9 @@ def binary_args(name, rng, count):
         if name == "pow":
             a = abs(a)
         pairs.append((a, b))
+    if name == "atan2_fx":    # the CORDIC's domain: normal, nonzero, the magnitudes within 2^250 of each other
+        pairs = [(a, b) for a, b in pairs if all(2.0 ** -1022 <= abs(v) < math.inf for v in (a, b))
+                 and abs(math.frexp(a)[1] - math.frexp(b)[1]) < 250]
     return pairs[:count]
 
 
@@ -151,7 +154,8 @@ FUNCS = {
     "exp": (1, "exp"), "sin": (1, "sin"), "cos": (1, "cos"), "atan": (1, "atan"),
     "atan2": (2, "atan2"), "hypot": (2, "hypot"), "pow": (2, "pow"),
     "acos": (1, "acos"), "asin": (1, "asin"), "log10": (1, "log10"),
-    "tan": (1, "tan"), "tan_slow": (1, "tan"), "ln": (1, "log"),
+    "tan": (1, "tan"), "ln": (1, "log"),
+    "sin_fx": (1, "sin"), "cos_fx": (1, "cos"), "tan_fx": (1, "tan"), "atan2_fx": (2, "atan2"),
     "sinh": (1, "sinh"), "cosh": (1, "cosh"), "sinh_slow": (1, "sinh"), "cosh_slow": (1, "cosh"),
     "expm1": (1, "expm1"),
 }
@@ -3042,9 +3046,11 @@ def main() -> int:
     for i, (name, want, a) in enumerate(calls):
         for t in targets:
             g = results[t][i]
-            # "invalid" is a word for these
-            any_nan = name not in UX and not name.startswith(("gamma", "cm", "cos_t", "lw_", "lwo_", "par", "vx_",
-                                                              "abcd", "cascade", "dot4", "j", "s", "r") + BM_FAMS)
+            # "invalid" is a word for the families named here; a function of FUNCS may give any NaN (MPFR's has the
+            # sign of this host's 0/0).
+            any_nan = name in FUNCS or (name not in UX and not name.startswith(
+                ("gamma", "cm", "cos_t", "lw_", "lwo_", "par", "vx_", "abcd", "cascade", "dot4", "j", "s", "r")
+                + BM_FAMS))
             ok = g == want or (any_nan and b2f(g) != b2f(g) and b2f(want) != b2f(want))
             per.setdefault((name, t), [0, 0])[0 if ok else 1] += 1
             if not ok:

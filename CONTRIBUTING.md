@@ -35,7 +35,7 @@ cyrius test
 
 - `cyrius fmt` and `cyrius lint` clean; lines at most 120 characters.
 - Public API items have a doc comment, with units for physics.
-- `#must_use` on pure functions, `#inline` on hot-path functions of at most two parameters.
+- `#must_use` on pure functions, `#inline` on small hot-path functions (six parameters and 64 tokens at most, no loop).
 - Public enums have explicit, append-only numeric values.
 - No Rust: no `.rs` file, Cargo manifest or `cargo` step ([ADR 0003](docs/adr/0003-retire-the-rust-tree.md)).
 

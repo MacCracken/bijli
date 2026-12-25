@@ -212,6 +212,239 @@ fn slab_peak(sigma: f64): f64 {
     return peak;
 }
 
+# ── rows of the kernels against rows of one cell ────────────────────────────────────
+
+# 1 once a row held a cell whose edge rule gave another value than Rust's chain.
+var row_edges = 0;
+
+# The xorshift state of the rows' values.
+var row_seed = 88172645463325252;
+
+# A seeded xorshift64 step, as a non-negative word.
+fn row_next(): i64 {
+    var x = row_seed;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 7);
+    x = x ^ (x << 17);
+    row_seed = x;
+    return x >> 1;
+}
+
+# Every class of value a scan tells apart: zeros, subnormals, both ends of the normal range, ±∞, NaN, ordinary ones.
+var row_vals: i64[16] = {
+    0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x8008000000000000,
+    0x0010000000000000, 0x801FFFFFFFFFFFFF, 0x0020000000000000, 0x3FF0000000000000,
+    0xBFF8000000000000, 0x7FE1CCF385EBC8A0, 0xFFEFFFFFFFFFFFFF, 0x7FF0000000000000,
+    0x7FF8000000000000, 0x1FF0000000000000, 0x9FF0000000000001, 0x2000000000000000
+};
+
+# Fills the n words at p: kind 0 ordinary values with one in eight of any class, 1 zeros with one in eight of any class,
+# 2 any class.
+fn row_fill(p: *i64, n, kind) {
+    for (var i = 0; i < n; i = i + 1) {
+        var r = row_next();
+        var v: f64 = f64_from(r % 2000 - 1000) * 0.0078125;
+        p[i] = v;
+        if (kind == 1) { p[i] = (r & 1) << 63; }
+        if (kind == 2 || (r >> 12) % 8 == 0) { p[i] = row_vals[(r >> 20) & 15]; }
+    }
+    return 0;
+}
+
+# 1 when the n words at a and b are equal.
+fn row_same(a: *i64, b: *i64, n): i64 {
+    for (var i = 0; i < n; i = i + 1) {
+        if (a[i] != b[i]) { return 0; }
+    }
+    return 1;
+}
+
+# The rows of _bj_e_cell_row that differ from their cells alone, or from _bj_e_cell_one.
+fn row_cells_differ(): i64 {
+    var d: f64[20];
+    var e: f64[20];
+    var g: f64[20];
+    var k: f64[20];
+    var a: f64[20];
+    var b: f64[20];
+    var w: f64[20];
+    var bad = 0;
+    for (var t = 0; t < 1140; t = t + 1) {
+        var n = t % 19 + 1;
+        var kind = (t / 19) % 3;
+        row_fill(&d, n, kind);
+        row_fill(&k, n, (kind + 1) & 2);
+        row_fill(&a, n, kind);
+        row_fill(&b, n, kind);
+        memcpy(&e, &d, 160);
+        memcpy(&g, &d, 160);
+        var form = (t / 57) % 3;
+        var ks = 8;
+        var bp = &b;
+        if (form == 1) { ks = 0; }
+        if (form == 2) {
+            ks = 0;
+            bp = 0;
+        }
+        _bj_e_cell_row(&d, &k, ks, &a, bp, &w, n);
+        for (var i = 0; i < n; i = i + 1) {
+            var o = i * 8;
+            var bo = 0;
+            var bv: f64 = 0.0;
+            if (bp != 0) {
+                bo = bp + o;
+                bv = b[i];
+            }
+            var kv: f64 = k[(i * ks) / 8];
+            var av: f64 = a[i];
+            var gv: f64 = g[i];
+            _bj_e_cell_row(&e + o, &k + i * ks, ks, &a + o, bo, &w, 1);
+            var one: f64 = _bj_e_cell_one(gv, kv, av, bv);
+            var plain: f64 = gv + kv * (av - bv);
+            if (_bj_bits(one) != _bj_bits(plain)) { row_edges = 1; }
+            g[i] = one;
+        }
+        if (row_same(&d, &e, n) == 0 || row_same(&d, &g, n) == 0) { bad = bad + 1; }
+    }
+    return bad;
+}
+
+# The rows of _bj_fd2_diff that differ from their cells alone.
+fn row_diffs_differ(): i64 {
+    var d: f64[20];
+    var e: f64[20];
+    var k: f64[20];
+    var a: f64[20];
+    var b: f64[20];
+    var w: f64[20];
+    var w2: f64[20];
+    var bad = 0;
+    for (var t = 0; t < 1140; t = t + 1) {
+        var n = t % 19 + 1;
+        var kind = (t / 19) % 3;
+        row_fill(&d, n, kind);
+        row_fill(&k, n, (kind + 1) & 2);
+        row_fill(&a, n, kind);
+        row_fill(&b, n, kind);
+        memcpy(&e, &d, 160);
+        var add = (t / 57) & 1;
+        _bj_fd2_diff(&d, &k, &a, &b, &w, &w2, n, add);
+        for (var i = 0; i < n; i = i + 1) {
+            var o = i * 8;
+            _bj_fd2_diff(&e + o, &k + o, &a + o, &b + o, &w, &w2, 1, add);
+        }
+        if (row_same(&d, &e, n) == 0) { bad = bad + 1; }
+    }
+    return bad;
+}
+
+# The rows of _bj_fd2_curl (cells 1 to n) that differ from their cells alone.
+fn row_curls_differ(): i64 {
+    var d: f64[22];
+    var e: f64[22];
+    var k: f64[22];
+    var a: f64[22];
+    var b: f64[22];
+    var bp: f64[22];
+    var w: f64[22];
+    var w2: f64[22];
+    var bad = 0;
+    for (var t = 0; t < 1140; t = t + 1) {
+        var n = t % 19 + 1;
+        var kind = (t / 19) % 3;
+        row_fill(&d, n + 2, kind);
+        row_fill(&k, n + 2, (kind + 1) & 2);
+        row_fill(&a, n + 2, kind);
+        row_fill(&b, n + 2, kind);
+        row_fill(&bp, n + 2, kind);
+        memcpy(&e, &d, 176);
+        var add = (t / 57) & 1;
+        _bj_fd2_curl(&d, &k, &a, &b, &bp, &w, &w2, n + 2, add);
+        for (var i = 0; i < n; i = i + 1) {
+            var o = i * 8;
+            _bj_fd2_curl(&e + o, &k + o, &a + o, &b + o, &bp + o, &w, &w2, 3, add);
+        }
+        if (row_same(&d, &e, n + 2) == 0) { bad = bad + 1; }
+    }
+    return bad;
+}
+
+# The places, of four, where a strip of ordinary cells with one crafted cell (Ψ's bits pw, hi's hw, lo 0, or hi itself
+# with flat 1, and all the strip's differences then 0; k = 1, f = 0; b, c and km1 as given) leaves that cell's Ψ
+# (want_psi 1) or f (0) with the bits want.
+fn strip_one(b: f64, c: f64, km1: f64, pw, hw, flat, want_psi, want): i64 {
+    var f: f64[4];
+    var hi: f64[4];
+    var lo: f64[4];
+    var k: f64[4];
+    var psi: f64[4];
+    var w: f64[12];
+    var pr: f64[4];
+    pr[0] = b;
+    pr[1] = c;
+    pr[2] = km1;
+    pr[3] = 1.0;
+    var good = 0;
+    for (var at4 = 0; at4 < 4; at4 = at4 + 1) {
+        for (var i = 0; i < 4; i = i + 1) {
+            f[i] = 0.0;
+            k[i] = 1.0;
+            psi[i] = 1.5;
+            hi[i] = 2.0;
+            lo[i] = 0.5;
+            if (flat == 1) { lo[i] = 2.0; }
+        }
+        psi[at4] = _bj_from_bits(pw);
+        hi[at4] = _bj_from_bits(hw);
+        lo[at4] = 0.0;
+        if (flat == 1) { lo[at4] = _bj_from_bits(hw); }
+        _bj_fd2_strip(&f, &hi, &lo, &k, &psi, 4, &pr, &w, 0);
+        var got: f64 = f[at4];
+        if (want_psi == 1) { got = psi[at4]; }
+        if (_bj_bits(got) == want) { good = good + 1; }
+    }
+    return good;
+}
+
+# The rows of _bj_fd2_strip that differ from their cells alone, f or Ψ.
+fn row_strips_differ(): i64 {
+    var f: f64[20];
+    var g: f64[20];
+    var psi: f64[20];
+    var phi: f64[20];
+    var hi: f64[20];
+    var lo: f64[20];
+    var k: f64[20];
+    var w: f64[60];
+    var pr: f64[4];
+    var bad = 0;
+    for (var t = 0; t < 2280; t = t + 1) {
+        var n = t % 19 + 1;
+        var kind = (t / 19) % 3;
+        row_fill(&f, n, kind);
+        row_fill(&psi, n, kind);
+        row_fill(&hi, n, kind);
+        row_fill(&lo, n, kind);
+        row_fill(&k, n, (kind + 1) & 2);
+        memcpy(&g, &f, 160);
+        memcpy(&phi, &psi, 160);
+        pr[0] = 0.875;
+        pr[1] = -0.25;
+        pr[2] = 0.0;
+        pr[3] = 1.0;
+        if (((t / 57) & 2) == 2) { pr[2] = -0.5; }
+        if (((t / 57) & 4) == 4) { pr[3] = -1.0; }
+        var sub = (t / 57) & 1;
+        _bj_fd2_strip(&f, &hi, &lo, &k, &psi, n, &pr, &w, sub);
+        for (var i = 0; i < n; i = i + 1) {
+            var o = i * 8;
+            _bj_fd2_strip(&g + o, &hi + o, &lo + o, &k + o, &phi + o, 1, &pr, &w, sub);
+        }
+        if (row_same(&f, &g, n) == 0 || row_same(&psi, &phi, n) == 0) { bad = bad + 1; }
+    }
+    return bad;
+}
+
 # Runs fdtd.rs's 2D grid tests, then the Cyrius-only checks.
 fn main() {
     alloc_init();
@@ -764,6 +997,23 @@ fn main() {
     assert(la.step == 2, "a layer freed through cpml(): skipped");
     BjFdtd2d_free(&la);
     assert(la.cpml() == 0 && la.nx == 0, "and the grid still frees");
+
+    test_group("cyrius_row_scan_groups");
+    # The rows' scans (src/crmath_edge.cyr) pass four cells at one test where they can; a row of one cell never does. So
+    # each kernel's row of n cells must be its n rows of one, word for word, over rows of mostly normal cells, mostly
+    # quiet ones and every class of value, at every length from 1 to 19.
+    assert_eq(row_cells_differ(), 0, "_bj_e_cell_row, a row of coefficients, one, and k·a: also _bj_e_cell_one's");
+    assert_eq(row_diffs_differ(), 0, "_bj_fd2_diff, += and -=");
+    assert_eq(row_curls_differ(), 0, "_bj_fd2_curl, += and -=");
+    assert_eq(row_strips_differ(), 0, "_bj_fd2_strip, += and -=, 1/κ − 1 zero and not: f and Ψ");
+    assert_eq(row_edges, 1, "and the rows held cells whose edge rule moved the result");
+    # One cell of a strip's four at a tie the group test must not let pass, in each place: Ψ' = ½·2^-1074 + (2^-1022 +
+    # 2^-1074), b·Ψ alone out of range (Rust's 2^-1022 + 2^-1074); Ψ' = −½·2^-1074 + 0 with every difference 0 (Rust's
+    # +0); f = Ψ' − ½·2^-1074 with Ψ' = 2^-1022 + 2^-1074, km1·d alone out of range (Rust's 2^-1022 + 2^-1074).
+    assert_eq(strip_one(0.5, 1.0, 0.0, 1, 0x0010000000000001, 0, 1, 0x0010000000000002), 4, "b·Ψ below the range");
+    assert_eq(strip_one(0.5, 1.0, 0.0, 0x8000000000000001, 0x3FF0000000000000, 1, 1, 0x8000000000000000), 4,
+      "b·Ψ below the range beside zero differences");
+    assert_eq(strip_one(1.0, 0.0, -0.5, 0x0010000000000001, 1, 0, 0, 0x0010000000000000), 4, "km1·d below the range");
 
     return assert_summary();
 }

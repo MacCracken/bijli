@@ -28,9 +28,9 @@ against, and what remains (M8 part 2).
   overflows is refused. NaN and ±∞ can't be written as JSON numbers, so a writer emits `null` and the reader refuses
   it.
 - **The ai client's requests.** An endpoint or API key holding a control byte (U+0000..U+001F, U+007F) is refused
-  before anything is sent, so neither can split a request or inject a header. A request has a 30 s deadline, which
-  bounds the connect, every read (the TLS handshake's included) and every write as well as the whole exchange
-  (2.0.1), and follows no redirect. The response is capped (a 1 MiB body, 1.06 MiB in all); a status outside 2xx, an
+  before anything is sent, so neither can split a request or inject a header. A request has one 30 s deadline for the
+  whole exchange (the name lookup, the connect, the TLS handshake, every read and write; 2.1.0), and follows no
+  redirect. The response is capped (a 1 MiB body, 1.06 MiB in all); a status outside 2xx, an
   oversized, malformed or truncated answer, and one without an integer `id` are all `BJ_ERR_TRANSPORT`. The request's
   memory comes from a decode region freed before the call returns. TLS (an `https` endpoint) is sandhi's, with its
   policy.
@@ -45,11 +45,6 @@ against, and what remains (M8 part 2).
   configs' two readers are left out: they need sandhi's profile, and their documents are a config's few strings.
 
 ## What remains
-
-- **sandhi's own limits** (2.0.1's audit, filed upstream from the roadmap): its name lookup has no deadline and skips
-  `/etc/hosts`, so an endpoint named by host (the default `localhost` among them) waits on the resolver, and its
-  response-header parse allocates from the never-freed bump heap: a few hundred bytes a call, and up to about a MiB
-  from a hostile endpoint. An endpoint given as an IP literal avoids the lookup.
 
 - **Size is the caller's to bound.** The readers take whatever length they are given; a multi-gigabyte document is
   parsed (or refused as Allocation) as asked. A service reading untrusted documents should cap their size first.

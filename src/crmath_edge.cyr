@@ -2225,8 +2225,9 @@ fn _bj_e_abcd_quot(nh: f64, nl: f64, dh: f64, dl: f64, rel: f64, r: *f64): i64 {
     return 1;
 }
 
-# The fast path (the section comment) for finite v = (A, B, C, D, q₀, q₁) that the threshold accepted:
-# _bj_e_abcd_exact's return and outputs, or 0 (outputs undefined) when the box, a range or a rounding test fails.
+# The fast path (the section comment) for finite v = (A, B, C, D, q₀, q₁): _bj_e_abcd_exact's return and outputs, or 0
+# (outputs undefined) when the box, a range or a rounding test fails, or when X² + Y² isn't at least 2·10^-60 within the
+# same 200u² budget, which leaves the threshold to the exact test.
 fn _bj_e_abcd_fast(v: *f64, out: *f64): i64 {
     var bhi: f64 = _BJ_E_Q_BOX_HI;
     var blo: f64 = _BJ_E_Q_BOX_LO;
@@ -2274,13 +2275,16 @@ fn _bj_e_abcd_fast(v: *f64, out: *f64): i64 {
     var vyh, vyl = _bj_k_dd_mul(vh, vl, yh, yl);
     var nrh, nrl = _bj_e_dw_add(uxh, uxl, vyh, vyl);
     var nih, nil = _bj_k_dd_mul_d(dh, dl, q1);
-    if (dnh <= 0.0) { return 0; }
+    var cut: f64 = 0.000000000000000000000000000000000000000000000000000000000002;
+    if (dnh < cut) { return 0; }
     var u12: f64 = 12.0 * u2;
     var u4: f64 = 4.0 * u2;
     var erd: f64 = (2.0 * mx + ex) * ex + u12 * (x2h + y2h);
     var ern: f64 = mu * ex + (mx + ex) * eu + u12 * (f64_abs(uxh) + f64_abs(vyh));
     var eri: f64 = f64_abs(q1) * ed + u4 * f64_abs(nih);
     var reld: f64 = erd / dnh;
+    var bud: f64 = 200.0 * u2;
+    if (reld > bud) { return 0; }
     var f = 1;
     var o: f64[1];
     if (nrh == 0.0) {
@@ -2405,12 +2409,17 @@ fn _bj_cr_abcd(v: *f64, slow, out: *f64): i64 {
         var f0 = _bj_e_abcd_c0(v, out);
         if (f0 >= 0) { return f0; }
     }
+    var w: f64[2];
+    if (slow == 0) {
+        var f = _bj_e_abcd_fast(v, &w);
+        if (f != 0) {
+            out[0] = w[0];
+            out[1] = w[1];
+            return f;
+        }
+    }
     var t: f64 = 0.000000000000000000000000000000000000000000000000000000000001;
     if (_bj_x_sumsq_sign(c, q0, d, c, q1, t, 0 - 60, 0 - 98) < 0) { return 0; }
-    if (slow == 0) {
-        var f = _bj_e_abcd_fast(v, out);
-        if (f != 0) { return f; }
-    }
     var g = _bj_e_abcd_exact(v, out);
     return g;
 }
@@ -3608,6 +3617,27 @@ fn _bj_e_f64p(a): *f64 {
     return a;
 }
 
+# Negative when the raw bits x aren't a normal double's (±0, a subnormal, ±∞ or NaN), else ≥ 0: (exponent field + 1)
+# mod 2048 is 0 or 1 exactly for those, the sign bit masked off. An OR of several is negative when any is.
+#inline
+#must_use
+fn _bj_e_nrm(x): i64 {
+    return (((x >> 52) + 1) & 2047) - 2;
+}
+
+# _bj_e_nrm of the four words at p, negative when any isn't a normal double's: the scans' common path, four cells a
+# test.
+#must_use
+fn _bj_e_nrm4(p): i64 {
+    return _bj_e_nrm(load64(p)) | _bj_e_nrm(load64(p + 8)) | _bj_e_nrm(load64(p + 16)) | _bj_e_nrm(load64(p + 24));
+}
+
+# The OR of the four words at p: 0 or the sign bit alone exactly when all four are ±0.
+#must_use
+fn _bj_e_or4(p): i64 {
+    return load64(p) | load64(p + 8) | load64(p + 16) | load64(p + 24);
+}
+
 # 1 when the product p with raw bits x, beside the field d with raw bits dw, marks a cell (the section comment): p ±∞, a
 # NaN or a nonzero subnormal; or p ±0 that could move the sum, −0 on a +0 d, or against a nonzero d of at most 2^-1021
 # ((2·dw − 1) >> 54 is 0 exactly for those words: d's exponent field 0 or 1, or d = ±2^-1021, which the rule doesn't
@@ -3648,8 +3678,8 @@ fn _bj_e_cell_one(dv: f64, kv: f64, av: f64, bv: f64): f64 {
     return r;
 }
 
-# Cell i of the packed part, marked: d[i] := _bj_e_cell's value and w[i] := −0.0, so that the packed add after leaves
-# d[i] as it is (r + −0 = r, signed zeros included). The addresses and ks as _bj_e_cell_fix's.
+# Cell i of a row, marked: d[i] := _bj_e_cell's value and w[i] := −0.0, so that the packed add after leaves d[i] as it
+# is (r + −0 = r, signed zeros included). The addresses and ks as _bj_e_cell_fix's.
 fn _bj_e_cell_at(d, k, ks, a, b, w, i) {
     var dp: *f64 = _bj_e_f64p(d);
     var kp: *f64 = _bj_e_f64p(k + i * ks);
@@ -3668,70 +3698,73 @@ fn _bj_e_cell_at(d, k, ks, a, b, w, i) {
     return 0;
 }
 
-# The packed part's cells (m of them) whose product w[i] = k_i·(a[i] − b[i]) marks a cell beside d[i] (the section
-# comment), each rerun by _bj_e_cell_at. d, k, a, b and w are addresses (b 0 for none: k·a); k_i is the f64 at
-# k + i·ks (ks 8 for a row of coefficients, 0 for one coefficient). The marker is inline, the scan's common path: a
-# normal product is two tests; a zero one loads d[i] and tests it ((2·d[i] − 1) >> 54 is 0 exactly for a nonzero d of
-# at most 2^-1021 as a word), and only then its factors (a zero k, or a = b as words or both ±0: an exact zero).
-fn _bj_e_cell_fix(d, k, ks, a, b, w, m) {
-    var q = w;
-    var end = w + m * 8;
-    while (q < end) {
-        var x = load64(q);
-        var ex = (x >> 52) & 2047;
-        if (ex == 0) {
-            var i = q - w;
-            if ((x << 1) != 0) {
-                _bj_e_cell_at(d, k, ks, a, b, w, i / 8);
-            } else {
-                var dw = load64(d + i);
-                if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) {
-                    var aw = load64(a + i);
-                    var bw = 0;
-                    if (b != 0) { bw = load64(b + i); }
-                    var kw = load64(k + (i / 8) * ks);
-                    if ((kw << 1) != 0 && aw != bw && ((aw | bw) << 1) != 0) {
-                        _bj_e_cell_at(d, k, ks, a, b, w, i / 8);
+# A row's cells (n of them) whose product w[i] = k_i·(a[i] − b[i]) marks a cell beside d[i] (the section comment), each
+# rerun by _bj_e_cell_at. d, k, a, b and w are addresses (b 0 for none: k·a); k_i is the f64 at k + i·ks (ks 8 for a
+# row of coefficients, 0 for one coefficient). Four cells pass at one test where every product is normal, and at a
+# second where a and b are ±0 in all four (exact zeros, or NaN from a non-finite k, which the add takes as Rust's). Else
+# they go one by one, the marker inline: a normal product is two tests; a zero one loads d[i] and tests it ((2·d[i] − 1)
+# >> 54 is 0 exactly for a nonzero d of at most 2^-1021 as a word), and only then its factors (a zero k, or a = b as
+# words or both ±0: an exact zero).
+fn _bj_e_cell_fix(d, k, ks, a, b, w, n) {
+    var i = 0;
+    var end = n * 8;
+    while (i < end) {
+        var stop = i + 32;
+        if (stop > end) {
+            stop = end;
+        } elif (_bj_e_nrm4(w + i) >= 0) {
+            i = stop;
+        } else {
+            var o = _bj_e_or4(a + i);
+            if (b != 0) { o = o | _bj_e_or4(b + i); }
+            if ((o << 1) == 0) { i = stop; }
+        }
+        while (i < stop) {
+            var x = load64(w + i);
+            var ex = (x >> 52) & 2047;
+            if (ex == 0) {
+                if ((x << 1) != 0) {
+                    _bj_e_cell_at(d, k, ks, a, b, w, i / 8);
+                } else {
+                    var dw = load64(d + i);
+                    if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) {
+                        var aw = load64(a + i);
+                        var bw = 0;
+                        if (b != 0) { bw = load64(b + i); }
+                        var kw = load64(k + (i / 8) * ks);
+                        if ((kw << 1) != 0 && aw != bw && ((aw | bw) << 1) != 0) {
+                            _bj_e_cell_at(d, k, ks, a, b, w, i / 8);
+                        }
                     }
                 }
+            } elif (ex == 2047) {
+                _bj_e_cell_at(d, k, ks, a, b, w, i / 8);
             }
-        } elif (ex == 2047) {
-            _bj_e_cell_at(d, k, ks, a, b, w, (q - w) / 8);
+            i = i + 8;
         }
-        q = q + 8;
     }
     return 0;
 }
 
 # d[i] = d[i] + k_i·(a[i] − b[i]) for i < n, Rust's `*d += k * (a − b)`, or d[i] + k_i·a[i] (`*d += k * a`) when b is
 # 0; k_i is the f64 at k + i·ks (ks 8 for a row of coefficients, 0 for one): the packed f64v_sub (unless b is 0), then
-# f64v_mul (a row) or f64v_scale (one), the scan and f64v_add through the scratch row w on the largest multiple of 4,
-# then a scalar tail, each cell at its range edge as the section comment has it. The tail keeps the verbs to a lane
-# multiple: at an odd count f64v_sub, f64v_mul and f64v_scale write one word past their dst on 6.7.18 (probe p19; port
-# plan §10).
+# f64v_mul (a row) or f64v_scale (one), the scan and f64v_add through the scratch row w, each cell at its range edge as
+# the section comment has it. The verbs write n words exactly, an odd count's last one included (probe p19).
 fn _bj_e_cell_row(d: *f64, k: *f64, ks, a: *f64, b: *f64, w: *f64, n) {
     if (n <= 0) { return 0; }
-    var m = n & (0 - 4);
-    var k0: f64 = 0.0;
-    if (ks == 0) { k0 = k[0]; }
-    if (m > 0) {
-        var x: *f64 = a;
-        if (b != 0) {
-            f64v_sub(w, a, b, m);
-            x = w;
-        }
-        if (ks == 0) { f64v_scale(w, x, k0, m); }
-        else { f64v_mul(w, k, x, m); }
-        _bj_e_cell_fix(d, k, ks, a, b, w, m);
-        f64v_add(d, d, w, m);
+    var x: *f64 = a;
+    if (b != 0) {
+        f64v_sub(w, a, b, n);
+        x = w;
     }
-    for (var i = m; i < n; i = i + 1) {
-        var kv: f64 = k0;
-        if (ks != 0) { kv = k[i]; }
-        var bv: f64 = 0.0;
-        if (b != 0) { bv = b[i]; }
-        d[i] = _bj_e_cell_one(d[i], kv, a[i], bv);
+    if (ks == 0) {
+        var k0: f64 = k[0];
+        f64v_scale(w, x, k0, n);
+    } else {
+        f64v_mul(w, k, x, n);
     }
+    _bj_e_cell_fix(d, k, ks, a, b, w, n);
+    f64v_add(d, d, w, n);
     return 0;
 }
 
@@ -3787,29 +3820,39 @@ fn _bj_e_diff_at(d, k, a, b, w, i, sg) {
     return 0;
 }
 
-# A packed diff row's m cells whose product w[i] = k[i]·wd[i], wd[i] = a[i] − b[i] (−w[i] for the subtract form: sg
-# the sign bit), marks a cell beside d[i], each rerun by _bj_e_diff_at; the marker inline, as _bj_e_cell_fix's. Its zero
-# path tests the cheapest decisive word first: the difference (0 exactly where a = b, a quiet cell's case), then k, and
-# only then flips the sign and reads d (the class of a nonzero product doesn't depend on its sign). Addresses are words.
-fn _bj_e_diff_fix(d, k, a, b, wd, w, m, sg) {
-    var q = w;
-    var end = w + m * 8;
-    while (q < end) {
-        var x = load64(q);
-        var ex = (x >> 52) & 2047;
-        if (ex == 0) {
-            var i = q - w;
-            if ((x << 1) != 0) {
-                _bj_e_diff_at(d, k, a, b, w, i, sg);
-            } elif ((load64(wd + i) << 1) != 0 && (load64(k + i) << 1) != 0) {
-                x = x ^ sg;
-                var dw = load64(d + i);
-                if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) { _bj_e_diff_at(d, k, a, b, w, i, sg); }
-            }
-        } elif (ex == 2047) {
-            _bj_e_diff_at(d, k, a, b, w, q - w, sg);
+# A packed diff row's n cells whose product w[i] = k[i]·wd[i], wd[i] = a[i] − b[i] (−w[i] for the subtract form: sg
+# the sign bit), marks a cell beside d[i], each rerun by _bj_e_diff_at; four cells pass at once as _bj_e_cell_fix's, the
+# zero test on the differences. A cell's own zero path tests the cheapest decisive word first: the difference (0 exactly
+# where a = b), then k, and only then flips the sign and reads d (the class of a nonzero product doesn't depend on its
+# sign). Addresses are words.
+fn _bj_e_diff_fix(d, k, a, b, wd, w, n, sg) {
+    var i = 0;
+    var end = n * 8;
+    while (i < end) {
+        var stop = i + 32;
+        if (stop > end) {
+            stop = end;
+        } elif (_bj_e_nrm4(w + i) >= 0) {
+            i = stop;
+        } elif ((_bj_e_or4(wd + i) << 1) == 0) {
+            i = stop;
         }
-        q = q + 8;
+        while (i < stop) {
+            var x = load64(w + i);
+            var ex = (x >> 52) & 2047;
+            if (ex == 0) {
+                if ((x << 1) != 0) {
+                    _bj_e_diff_at(d, k, a, b, w, i, sg);
+                } elif ((load64(wd + i) << 1) != 0 && (load64(k + i) << 1) != 0) {
+                    x = x ^ sg;
+                    var dw = load64(d + i);
+                    if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) { _bj_e_diff_at(d, k, a, b, w, i, sg); }
+                }
+            } elif (ex == 2047) {
+                _bj_e_diff_at(d, k, a, b, w, i, sg);
+            }
+            i = i + 8;
+        }
     }
     return 0;
 }
@@ -3838,73 +3881,42 @@ fn _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg) {
     return 0;
 }
 
-# A packed curl row's m cells whose product wp[i] = k[i]·wi[i] (wi the inner difference; −wp[i] for the subtract form)
-# marks a cell beside d[i], each rerun by _bj_e_curl_at; the zero path as _bj_e_diff_fix's, the inner difference
-# first. Addresses are words; a, ap, b and bp point at the cells' own a[i], a'[i], b[i] and b'[i] (the 2D grid's a' is
-# a one cell back, the 3D grid's four rows its neighbours on two axes).
-fn _bj_e_curl_fix(d, k, a, ap, b, bp, wi, wp, m, sg) {
-    var q = wp;
-    var end = wp + m * 8;
-    while (q < end) {
-        var x = load64(q);
-        var ex = (x >> 52) & 2047;
-        if (ex == 0) {
-            var i = q - wp;
-            if ((x << 1) != 0) {
-                _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg);
-            } elif ((load64(wi + i) << 1) != 0 && (load64(k + i) << 1) != 0) {
-                x = x ^ sg;
-                var dw = load64(d + i);
-                if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) {
-                    _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg);
-                }
-            }
-        } elif (ex == 2047) {
-            _bj_e_curl_at(d, k, a, ap, b, bp, wp, q - wp, sg);
+# A packed curl row's n cells whose product wp[i] = k[i]·wi[i] (wi the inner difference; −wp[i] for the subtract form)
+# marks a cell beside d[i], each rerun by _bj_e_curl_at; the scan and the zero path as _bj_e_diff_fix's, the inner
+# difference first. Addresses are words; a, ap, b and bp point at the cells' own a[i], a'[i], b[i] and b'[i] (the 2D
+# grid's a' is a one cell back, the 3D grid's four rows its neighbours on two axes).
+fn _bj_e_curl_fix(d, k, a, ap, b, bp, wi, wp, n, sg) {
+    var i = 0;
+    var end = n * 8;
+    while (i < end) {
+        var stop = i + 32;
+        if (stop > end) {
+            stop = end;
+        } elif (_bj_e_nrm4(wp + i) >= 0) {
+            i = stop;
+        } elif ((_bj_e_or4(wi + i) << 1) == 0) {
+            i = stop;
         }
-        q = q + 8;
+        while (i < stop) {
+            var x = load64(wp + i);
+            var ex = (x >> 52) & 2047;
+            if (ex == 0) {
+                if ((x << 1) != 0) {
+                    _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg);
+                } elif ((load64(wi + i) << 1) != 0 && (load64(k + i) << 1) != 0) {
+                    x = x ^ sg;
+                    var dw = load64(d + i);
+                    if ((x != 0 && dw == 0) || (((dw << 1) - 1) >> 54) == 0) {
+                        _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg);
+                    }
+                }
+            } elif (ex == 2047) {
+                _bj_e_curl_at(d, k, a, ap, b, bp, wp, i, sg);
+            }
+            i = i + 8;
+        }
     }
     return 0;
-}
-
-# One scalar cell of a diff row (a row's tail): Rust's d ± k·(a − b), or _bj_e_cell's at the marker (sub 1: −=).
-#must_use
-fn _bj_e_diff_one(dv: f64, kv: f64, av: f64, bv: f64, sub): f64 {
-    var ab: f64 = av - bv;
-    var p: f64 = kv * ab;
-    var r: f64 = dv + p;
-    var x = _bj_k_bits(p);
-    var kk: f64 = kv;
-    if (sub == 1) {
-        r = dv - p;
-        x = x ^ (0 - 9223372036854775807 - 1);
-        kk = -kv;
-    }
-    if (_bj_e_cell_edge(x, _bj_k_bits(dv)) == 1) {
-        if (p != 0.0 || (kv != 0.0 && av != bv)) { r = _bj_e_cell(dv, kk, av, bv, r); }
-    }
-    return r;
-}
-
-# One scalar cell of a curl row: Rust's d ± k·((a1 − a0) − (b1 − b0)), or _bj_e_curl's at the marker (sub 1: −=).
-#must_use
-fn _bj_e_curl_one(dv: f64, kv: f64, a1: f64, a0: f64, b1: f64, b0: f64, sub): f64 {
-    var da: f64 = a1 - a0;
-    var db: f64 = b1 - b0;
-    var w: f64 = da - db;
-    var p: f64 = kv * w;
-    var r: f64 = dv + p;
-    var x = _bj_k_bits(p);
-    var kk: f64 = kv;
-    if (sub == 1) {
-        r = dv - p;
-        x = x ^ (0 - 9223372036854775807 - 1);
-        kk = -kv;
-    }
-    if (_bj_e_cell_edge(x, _bj_k_bits(dv)) == 1) {
-        if (p != 0.0 || (kv != 0.0 && w != 0.0)) { r = _bj_e_curl(dv, kk, a1, a0, b1, b0, r); }
-    }
-    return r;
 }
 
 # ── the CPML corrections' per-cell rule (M6 part 4e, ADR 0002 row 18, the answer of 2026-11-15) ──────────────────────
@@ -3921,14 +3933,6 @@ fn _bj_e_curl_one(dv: f64, kv: f64, a1: f64, a0: f64, b1: f64, b0: f64, sub): f6
 # product. The second's: km1·d ±∞, NaN, a nonzero subnormal or ±0 from nonzero factors (km1·d + Ψ' isn't the
 # statement's last operation, so a lost bit may reach f), or s·k·u at the first statement's test against f (u = km1·d
 # + Ψ' past DBL_MAX makes it ±∞ or NaN). A marked statement reruns for finite operands; a non-finite one keeps Rust's.
-
-# Negative when the raw bits x aren't a normal double's (±0, a subnormal, ±∞ or NaN), else ≥ 0: (exponent field + 1)
-# mod 2048 is 0 or 1 exactly for those, the sign bit masked off. An OR of several is negative when any is.
-#inline
-#must_use
-fn _bj_e_nrm(x): i64 {
-    return (((x >> 52) + 1) & 2047) - 2;
-}
 
 # 1 when a statement's last product p (raw bits x; its factors' fa and fb) beside the other addend (bits a) marks the
 # cell (the section comment): p ±∞, NaN or a nonzero subnormal; ±0 from nonzero factors, −0 on a +0 a or against a
@@ -4017,28 +4021,39 @@ fn _bj_e_psi_at(hi, lo, psi, p1, p2, i, pr: *f64) {
     return 0;
 }
 
-# A packed strip's m cells after the first statement's products, p1[i] = b·Ψ[i] and p2[i] = c·d[i]: each marked cell
-# rerun by _bj_e_psi_at. A quiet cell (Ψ and d both ±0, both products exact zeros) leaves at one test.
-fn _bj_e_psi_fix(hi, lo, psi, d, p1, p2, m, pr: *f64) {
+# A packed strip's n cells after the first statement's products, p1[i] = b·Ψ[i] and p2[i] = c·d[i]: each marked cell
+# rerun by _bj_e_psi_at. Four cells pass at one test where every product is normal, and at a second where all are quiet
+# (Ψ and d ±0, both products exact zeros).
+fn _bj_e_psi_fix(hi, lo, psi, d, p1, p2, n, pr: *f64) {
     var bv: f64 = pr[0];
     var cv: f64 = pr[1];
     var bw = bv;
     var cw = cv;
     var q = 0;
-    var end = m * 8;
+    var end = n * 8;
     while (q < end) {
-        var x1 = load64(p1 + q);
-        var x2 = load64(p2 + q);
-        if ((_bj_e_nrm(x1) | _bj_e_nrm(x2)) < 0) {
-            var pw = load64(psi + q);
-            var dw = load64(d + q);
-            if (((pw | dw) << 1) != 0) {
-                if ((_bj_e_last_edge(x1, bw, pw, x2) | _bj_e_last_edge(x2, cw, dw, x1)) == 1) {
-                    _bj_e_psi_at(hi, lo, psi, p1, p2, q, pr);
+        var stop = q + 32;
+        if (stop > end) {
+            stop = end;
+        } elif ((_bj_e_nrm4(p1 + q) | _bj_e_nrm4(p2 + q)) >= 0) {
+            q = stop;
+        } elif (((_bj_e_or4(psi + q) | _bj_e_or4(d + q)) << 1) == 0) {
+            q = stop;
+        }
+        while (q < stop) {
+            var x1 = load64(p1 + q);
+            var x2 = load64(p2 + q);
+            if ((_bj_e_nrm(x1) | _bj_e_nrm(x2)) < 0) {
+                var pw = load64(psi + q);
+                var dw = load64(d + q);
+                if (((pw | dw) << 1) != 0) {
+                    if ((_bj_e_last_edge(x1, bw, pw, x2) | _bj_e_last_edge(x2, cw, dw, x1)) == 1) {
+                        _bj_e_psi_at(hi, lo, psi, p1, p2, q, pr);
+                    }
                 }
             }
+            q = q + 8;
         }
-        q = q + 8;
     }
     return 0;
 }
@@ -4068,11 +4083,13 @@ fn _bj_e_cpmlf_at(f, hi, lo, psi, sk, p3, i, pr: *f64, sub) {
     return 0;
 }
 
-# A packed strip's m cells after the second statement's products, q[i] = km1·d[i], sk[i] = s·k[i] and p3[i] =
-# sk[i]·(q[i] + Ψ'[i]): each marked cell rerun by _bj_e_cpmlf_at. A quiet cell (q, p3 and Ψ' ±0, km1 = 0 or d = 0)
-# leaves at one test. With km1 = ±0 (the classic layer's κ = 1) q is ±0 exactly, or NaN where d isn't finite, and then
-# so is p3: q's row isn't read and the cell is p3's test alone.
-fn _bj_e_cpmlf_fix(f, hi, lo, psi, qr, sk, p3, m, pr: *f64, sub) {
+# A packed strip's n cells after the second statement's products, q[i] = km1·d[i], sk[i] = s·k[i] and p3[i] =
+# sk[i]·(q[i] + Ψ'[i]): each marked cell rerun by _bj_e_cpmlf_at. Four cells pass at one test where every product is
+# normal, and at a second where Ψ' and both nodes are ±0 (exact zeros, or NaN from a non-finite k or km1, which the add
+# takes as Rust's); a cell on its own leaves at one test where it is quiet (q, p3 and Ψ' ±0, km1 = 0 or d = 0). With
+# km1 = ±0 (the classic layer's κ = 1) q is ±0 exactly, or NaN where d isn't finite, and then so is p3: q's row isn't
+# read and the cell is p3's test alone.
+fn _bj_e_cpmlf_fix(f, hi, lo, psi, qr, sk, p3, n, pr: *f64, sub) {
     var km: f64 = pr[2];
     var kmw = km;
     var kz = 0;
@@ -4080,34 +4097,48 @@ fn _bj_e_cpmlf_fix(f, hi, lo, psi, qr, sk, p3, m, pr: *f64, sub) {
     var sgb = 0;
     if (sub == 1) { sgb = 0 - 9223372036854775807 - 1; }
     var q = 0;
-    var end = m * 8;
+    var end = n * 8;
     while (q < end) {
-        var x3 = load64(p3 + q);
-        var xq = 0;
-        var xt = x3;
-        if (kz == 0) {
-            xq = load64(qr + q);
-            xt = xq;
-        }
-        if ((_bj_e_nrm(x3) | _bj_e_nrm(xt)) < 0) {
-            var pw = load64(psi + q);
-            var hw = load64(hi + q);
-            var lw = load64(lo + q);
-            if (((xq | x3 | pw) << 1) != 0 || ((kmw << 1) != 0 && hw != lw)) {
-                if (_bj_e_cpml_mark2(xq, kmw, hw, lw, x3, load64(sk + q), pw, load64(f + q), sgb) == 1) {
-                    _bj_e_cpmlf_at(f, hi, lo, psi, sk, p3, q, pr, sub);
-                }
+        var stop = q + 32;
+        if (stop > end) {
+            stop = end;
+        } else {
+            var t = _bj_e_nrm4(p3 + q);
+            if (kz == 0) { t = t | _bj_e_nrm4(qr + q); }
+            if (t >= 0) {
+                q = stop;
+            } elif (((_bj_e_or4(psi + q) | _bj_e_or4(hi + q) | _bj_e_or4(lo + q)) << 1) == 0) {
+                q = stop;
             }
         }
-        q = q + 8;
+        while (q < stop) {
+            var x3 = load64(p3 + q);
+            var xq = 0;
+            var xt = x3;
+            if (kz == 0) {
+                xq = load64(qr + q);
+                xt = xq;
+            }
+            if ((_bj_e_nrm(x3) | _bj_e_nrm(xt)) < 0) {
+                var pw = load64(psi + q);
+                var hw = load64(hi + q);
+                var lw = load64(lo + q);
+                if (((xq | x3 | pw) << 1) != 0 || ((kmw << 1) != 0 && hw != lw)) {
+                    if (_bj_e_cpml_mark2(xq, kmw, hw, lw, x3, load64(sk + q), pw, load64(f + q), sgb) == 1) {
+                        _bj_e_cpmlf_at(f, hi, lo, psi, sk, p3, q, pr, sub);
+                    }
+                }
+            }
+            q = q + 8;
+        }
     }
     return 0;
 }
 
-# One CPML cell on the rule, the scalar form (the x-strips and x-slabs, a packed strip's tail): Ψ at the word address
-# pq and f at fq updated in place from the source field's nodes up and dn and the cell's coefficient kv, pr [b, c, 1/κ
-# − 1, s]; sub 1 for f −=. Rust's two statements, each rerun where its marker holds; with 1/κ − 1 = ±0 the second
-# statement's test is the product's alone (_bj_e_cpmlf_fix's reason).
+# One CPML cell on the rule, the scalar form (the x-strips and x-slabs): Ψ at the word address pq and f at fq updated
+# in place from the source field's nodes up and dn and the cell's coefficient kv, pr [b, c, 1/κ − 1, s]; sub 1 for
+# f −=. Rust's two statements, each rerun where its marker holds; with 1/κ − 1 = ±0 the second statement's test is the
+# product's alone (_bj_e_cpmlf_fix's reason).
 fn _bj_e_cpml_one(fq, pq, kv: f64, up: f64, dn: f64, pr: *f64, sub) {
     var fp: *f64 = _bj_e_f64p(fq);
     var pp: *f64 = _bj_e_f64p(pq);
@@ -4177,11 +4208,11 @@ fn _bj_e_cpml_one(fq, pq, kv: f64, up: f64, dn: f64, pr: *f64, sub) {
     return 0;
 }
 
-# n CPML cells on the rule, the scalar form (the x-strips' columns, the x-slabs' runs along y, a packed strip's tail):
-# cell j's f at f[j·fs], its Ψ at psi[j·ps], its k at k[j·fs] and the source's nodes at up[j·fs] and dn[j·fs]; pr [b,
-# c, 1/κ − 1, s], sub 1 for f −=. Rust's two statements inline, kept where every product is normal (km1·d's test
-# skipped where 1/κ − 1 is ±0, _bj_e_cpmlf_fix's reason) or the cell is quiet (Ψ and d ±0, every product an exact
-# zero): both are the rule's value. Any other cell goes to _bj_e_cpml_one, which tests each statement's marker.
+# n CPML cells on the rule, the scalar form (the x-strips' columns, the x-slabs' runs along y): cell j's f at f[j·fs],
+# its Ψ at psi[j·ps], its k at k[j·fs] and the source's nodes at up[j·fs] and dn[j·fs]; pr [b, c, 1/κ − 1, s],
+# sub 1 for f −=. Rust's two statements inline, kept where every product is normal (km1·d's test skipped where 1/κ
+# − 1 is ±0, _bj_e_cpmlf_fix's reason) or the cell is quiet (Ψ and d ±0, every product an exact zero): both are
+# the rule's value. Any other cell goes to _bj_e_cpml_one, which tests each statement's marker.
 fn _bj_e_cpml_run(f: *f64, psi: *f64, k: *f64, up: *f64, dn: *f64, n, fs, ps, pr: *f64, sub) {
     var bv: f64 = pr[0];
     var cv: f64 = pr[1];

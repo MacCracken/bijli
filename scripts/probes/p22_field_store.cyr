@@ -1,0 +1,54 @@
+# p22 — a struct-returning call stored into a struct's field, with a struct-typed field among its arguments:
+# `h.p = neg(t.p)`, `h.p = add(2.0, t.p)` and `h.p = neg(h.p)`, the neighbouring fields untouched. Through cyrius
+# 6.7.18 the store wrote the argument in place of the result (`0 0 0`); since 6.7.19 it writes the result.
+# Expected: `1 1 1`, on x86_64 and aarch64.
+include "lib/syscalls.cyr"
+include "lib/string.cyr"
+include "lib/alloc.cyr"
+include "lib/fmt.cyr"
+include "lib/io.cyr"
+
+struct P22 { x: f64; y: f64; }
+struct P22Holder { q; p: P22; r; }
+
+fn neg(a: P22): P22 {
+    var p: P22;
+    p.x = -a.x;
+    p.y = -a.y;
+    return p;
+}
+
+fn add(k: f64, a: P22): P22 {
+    var p: P22;
+    p.x = k + a.x;
+    p.y = k * a.y;
+    return p;
+}
+
+# 1 when h holds (x, y) between its untouched words.
+fn holds(h: *P22Holder, x: f64, y: f64): i64 {
+    if (h.p.x == x && h.p.y == y && h.q == 7 && h.r == 9) { return 1; }
+    return 0;
+}
+
+fn main(): i64 {
+    var h: P22Holder;
+    var t: P22Holder;
+    h.q = 7;
+    h.r = 9;
+    t.p.x = 1.5;
+    t.p.y = 2.5;
+    h.p = neg(t.p);
+    fmt_int(holds(&h, -1.5, -2.5));
+    print(" ", 1);
+    h.p = add(2.0, t.p);
+    fmt_int(holds(&h, 3.5, 5.0));
+    print(" ", 1);
+    h.p = neg(h.p);
+    fmt_int(holds(&h, -3.5, -5.0));
+    println("");
+    return 0;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

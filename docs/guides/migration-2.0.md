@@ -17,9 +17,10 @@ bijli ships as two bundles, built by `cyrius distlib --all`:
 
 A consumer vendors one bundle into `lib/` with `cyrius deps`, includes it, and lists the stdlib leaves its sidecar
 (`dist/bijli.deps` or `dist/bijli-ai.deps`) names: atomic, thread_local, syscalls, tagged, string, freelist, io,
-sakshi, result, ganita, math, str, alloc, mmap, bayan and fnptr (and sandhi for the ai bundle). Rust's cargo features
-have no counterpart: every module is in the bundle, and the ai client is the only one in a profile of its own, so the
-default bundle never carries TLS. [Getting started](getting-started.md) has a whole program.
+sakshi, result, ganita, math, str, alloc, mmap, bayan and fnptr, float_text since 2.1.0 (and sandhi for the ai
+bundle). Rust's cargo features have no counterpart: every module is in the bundle, and the ai client is the only one
+in a profile of its own, so the default bundle never carries TLS. [Getting started](getting-started.md) has a whole
+program.
 
 ## Rust idioms in Cyrius
 

@@ -233,7 +233,7 @@
 | D2 | ~~`bridge.rs`~~ | **Settled by §2: ported, all 8 (M7).** They are dependency-free functions, and two partners (prakash, tanmatra) are already in Cyrius | — |
 | D3 | Rust mixes two time conventions (§4.4). Which **one** does the port use everywhere? | ✅ **Accepted 2026-11-11: e^{+jωt} (engineering) with IEEE handedness, in every module, in 2.0.0** (§4.4). Keeping Rust's split was wrong: the port removes Rust's faults instead of carrying them | e^{−iωt} everywhere: rejected (§4.4) |
 | D4 | ~~`ai`~~ | **Settled by §2: ported, in a `[lib.ai]` profile (M7)**, on prakash's model (sandhi + bayan) | — |
-| D5 | JSON for the 36 serde types (§2 rows *serde*) | ✅ **Accepted 2026-11-11:** **`#derive(Serialize)` writers for every type, and hand-written readers on bayan's tree** (impetus's `json.cyr` pattern) until the three open reader defects are fixed upstream. Then switch the readers to the derive's scanner. The writer emits serde's shape with the same digits; JSON golden rows compare parsed bits, because the exponent notation differs (`1e+16` against `10000000000000000.0`). `BjComplex` serializes as `{"re":..,"im":..}`, as Rust hisab's does. **Amended 2026-11-12 (M1 part 4):** the writers are hand-written too, calling the derive's own printer (`bayan_f64_to_json`), so the text is the derive's byte for byte: on 6.7.18 a derive in a second `private` file fails to compile (its shared helper is private to the first; probe p16b), and in a library file the derive exports its zero-filling, bump-allocating decoders as public API. The readers apply serde's semantics with ADR 0002 rows 10–12 | (a) derive for both directions now, accepting the reader defects on untrusted input; or (b) impetus ADR 0010 in full: hand-written, text-identical serde codecs in both directions |
+| D5 | JSON for the 36 serde types (§2 rows *serde*) | ✅ **Accepted 2026-11-11:** **`#derive(Serialize)` writers for every type, and hand-written readers on bayan's tree** (impetus's `json.cyr` pattern) until the three open reader defects are fixed upstream. Then switch the readers to the derive's scanner. The writer emits serde's shape with the same digits; JSON golden rows compare parsed bits, because the exponent notation differs (`1e+16` against `10000000000000000.0`). `BjComplex` serializes as `{"re":..,"im":..}`, as Rust hisab's does. **Amended 2026-11-12 (M1 part 4):** the writers are hand-written too, calling the derive's own printer (`bayan_f64_to_json`), so the text is the derive's byte for byte: on 6.7.18 a derive in a second `private` file fails to compile (its shared helper is private to the first; probe p16b), and in a library file the derive exports its zero-filling, bump-allocating decoders as public API. The readers apply serde's semantics with ADR 0002 rows 10–12. **Amended 2026-12-24 (2.1.0):** the writers print serde_json's own notation through the stdlib's `fmt_float_serde_buf` (`1e+16`, `1e-7`), and `#derive(Serialize)` now compiles in a second `private` file; the hand-written codecs stay for the field checks, the owning types and the refusal texts | (a) derive for both directions now, accepting the reader defects on untrusted input; or (b) impetus ADR 0010 in full: hand-written, text-identical serde codecs in both directions |
 ---
 
 ## 1. Porting models and references
@@ -269,6 +269,8 @@
 
 ## 2. Language review: Cyrius 6.7.18, checked before scoping
 
+What changed by 6.7.24 is at the end of §10.
+
 Every scope and mapping decision below rests on this section. Each row was read in
 `cyrius/docs/guides/cyrius-guide.md` or `docs/stdlib-reference.md`, and the ✅/⚠ rows were run as
 programs on the installed 6.7.18 compiler (`scripts/probes/`, 2026-11-11). Numbers
@@ -293,7 +295,7 @@ were not taken on trust**: two of their claims are refined here (marked "correct
 | serde derives (36 types) | **`#derive(Serialize)`**: `T_to_json`, `T_from_json_str` (scanner), `T_from_json(pairs)`; f64/f32/int/bool/Str/cstring/`Vec<f64>`/`Vec<derived>`/nested derived fields. ⚠ **in two `private` files the second derive fails to compile** (`'_cy_json_skipval' is private to its file`), and a `public` struct's derive exports its decoders | guide *Derive Serialize*; **p5 ✅/⚠** see the next three rows; **p16b ⚠** | D5 (amended: hand-written writers on bayan's printer) |
 | — | ✅ writer: serde's shape (`{"re":0.1,"im":1e-12}`, `1.0`, `-0.0`, nested objects, arrays) with the same shortest round-trip digits | **p5** against serde_json 1.x | — |
 | — | ⚠ number **notation** differs for some exponents: bayan `10000000000000000.0` / `0.000001` where serde_json writes `1e+16` / `1e-6` (each parses the other's) | **p5b** | JSON golden rows compare parsed bits, not text, unless a serde-identical printer is written |
-| — | ✅ the scanner decoder reads `Vec<Complex>` back; ⚠ the pairs decoder `T_from_json(bayan_json_parse(..))` returns an empty `Vec<struct>` (index out of bounds); three reader defects are open upstream (2026-11-07: an over-read on an unterminated key, a hang on a stray `}` in `Vec<struct>`, a memset of a refused allocation) | **p5**; cyrius issues | D5 |
+| — | ✅ the scanner decoder reads `Vec<Complex>` back; ⚠ the pairs decoder `T_from_json(bayan_json_parse(..))` returns an empty `Vec<struct>` (index out of bounds); three reader defects are open upstream (2026-11-07: an over-read on an unterminated key, a hang on a stray `}` in `Vec<struct>`, a memset of a refused allocation). All four are fixed by 6.7.21 (§10) | **p5**; cyrius issues | D5 |
 | — | bayan's value tree against serde_json: ⚠ `-0` is the integer 0 (an f64 field loses the sign), an integer outside i64 refuses the document, `1e400` is +∞ with no error, a raw control character or bytes that are not UTF-8 in a string are taken; a repeated key, a lone surrogate escape and nesting past 128 refuse the document wherever they are (serde_json: only where it reads) | **p16** | src/json.cyr's pre-pass rewrites the two integer forms and refuses the string defects; ADR 0002 rows 11 and 12 |
 | Touchstone text: parse, write `{:e}` | `f64_parse_n` (correctly rounded, span-bounded); bayan's `bayan_f64_to_json` / `bayan_f64_parse` | stdlib ref *math*; bayan header | parsing is direct. Rust's `{:e}` output (`1e-1`, `-2.99792458e8`, `1.2345678901234568e17`) needs a small exponent-form printer over the shortest digits (impetus's `fmtf.cyr` has the digit generation) |
 | `tracing` (67 call sites), `logging::init` | sakshi in the stdlib: `sakshi_error/warn/info/debug/trace`, `sakshi_log_kv`, spans, `sakshi_set_level`, outputs (fd, file, ring, UDP) | `lib/sakshi.cyr` | `log.cyr` wraps sakshi; `init` / `init_with_level` port as level setup |
@@ -901,13 +903,13 @@ that class B/C rows can be compared:
 - An **undeclared** multi-return (`return (a, b);` with no `: (T1, T2)`) gives untyped bindings,
   so `-x` on one is integer negation. Declare `: (f64, f64)` and the bindings are f64 (p6; this
   corrects the siblings' general claim). Arity is 2 or 3; four values don't parse.
-- A captured `f64` is untyped inside a closure (§2, p6): rebind it. A closure's parameters are untyped words:
+- A captured `f64` is untyped inside a closure (§2, p6): rebind it (fixed in cyrius 6.7.19). A closure's parameters are untyped words:
   bind them to typed pointers through a typed-return helper (`_bj_as_vec(p): *BjFieldVector`), since a direct
   `var q: *T = param;` warns (p9).
 - `var x = f()` with `fn f(): *f64` leaves `x` untyped: write `var x: *f64 = f();` (p13).
 - A `var u = x` copy of an f64 is f64-typed, which can turn a NaN self-compare into a trap.
 - `&c.field` is refused.
-- `#inline` takes at most two parameters (p2: the compiler says so and ignores it).
+- `#inline` takes at most two parameters (p2: the compiler says so and ignores it); six since cyrius 6.7.23.
 - `f64_min`/`f64_max` are NaN-asymmetric, `f64_round` ties to even, and `f64_sign` isn't Rust's
   `signum`.
 - `vec_sort_by` is not stable, so sort on (key, index). bijli has one sort site, the eigenmode
@@ -989,7 +991,8 @@ Each one gets an issue in the owning repo, with the probe or benchmark that show
 - **The 6.7.18 stdlib has no `log10`** (only `f64_ln` and `f64_log2`), so the `log10` rows stay
   pending until bijli's correctly rounded copy of kimiya's `_km_cr_log10` lands (M1). It belongs in
   G1's shared module.
-- **New from bijli's language review (2026-11-11), not yet filed:**
+- **New from bijli's language review (2026-11-11)**, not filed up to 2.0.1. 6.7.24 settles all three (the list at the
+  end of this section):
   - a captured `f64` (local or parameter) is an untyped word inside a closure, so `a * 2.0` there
     is integer arithmetic and gives 0 (p6). The guide's 6.7.16 note covers a captured `f64` only
     for generic binding;
@@ -1011,6 +1014,29 @@ Each one gets an issue in the owning repo, with the probe or benchmark that show
   costs about 2.7 ns a cell against the packed update's 1 ns, so the 1D step runs 3.5–3.8× HEAD's (port-parity.md
   §107), and M6's 2D and 3D grids will pay as much. A lane-wise exponent-field test (or an integer AND/shift/compare
   on 64-bit lanes) would bring it to about one pass.
+
+**State at cyrius 6.7.24 (2.1.0, 2026-12-24)**. A probe named here was run at that pin (`scripts/probes/README.md`):
+- *Fixed*: a captured `f64` keeps its type in a closure (6.7.19; p3, p6); a struct call stored into a field stores its
+  result (6.7.19; p22); the `f64v_*` verbs write n words exactly (6.7.19; p19), so the grids' kernels have no scalar
+  tail; `memset` and `memcpy` move words (6.7.19), so `_bj_zero` is gone; `#derive(Serialize)` compiles in a second
+  `private` file (6.7.19; p16b), and its pairs decoder fills a `Vec<struct>` field (6.7.19; p5); bayan's tree reads
+  `-0`, integers to 2^64 − 1 and an overflowing number as serde_json does, and refuses raw control characters and
+  invalid UTF-8 (p16), so src/json.cyr's pre-pass is gone; `#inline` takes six parameters (6.7.23; p2); the PE
+  allocator no longer maps every allocation once its heap is full (6.7.21), so `tests/parity.tcyr` runs whole under
+  wine; a struct as a `Result`'s payload is refused at compile time (6.7.21), where its bytes were read as an address.
+  bijli's `dist/bijli.deps` names every leaf the bundle needs: a program with those leaves alone builds and runs.
+- *Closed in cyrius's own records, not re-run here, since bijli doesn't use them*: the derive readers' three defects
+  (the over-read and the hang in 6.7.19, the refused allocation in 6.7.21) and `cyrius port` overwriting a project's
+  documents (6.7.20).
+- *Provided*: G1, the correctly rounded primitives (`ganita_f64_*_cr`, 6.7.19), Rust's and serde_json's float text
+  (`lib/float_text.cyr`, 6.7.23), a scoped allocator (`alloc_push` / `alloc_pop`, 6.7.19), which bijli has no use for,
+  and integer lanes with AND, OR and shifts (`iv_*`, 6.7.22). The lanes did not speed up the FDTD updates' scan: a
+  classification takes three to four passes on two lanes. A scalar test of four cells at once did (port-parity.md
+  §153).
+- *Open*: a trait default inherited by another file's impl is private to the trait's file, and a generic impl header is
+  refused (p20); G2 to G5; an f64 literal has no exponent form (the compiler says so since 6.7.20); `#define` is still
+  capped at 16 names. A struct field may be a fixed array since 6.7.22 (`w: f64[4]`); bijli's tuple fields stay, since
+  a consumer reads them as `.k`.
 
 **Sibling notes**
 - tanmatra: its `parity_core` per-function table overflows past 96 functions. kimiya noted

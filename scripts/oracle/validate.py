@@ -15,12 +15,14 @@ expected outputs are this transcription's, compared against the Cyrius port, two
   arithmetic functions, with Rust's semantics transcribed (NaN-ignoring `min`/`max`, `clamp`,
   the folded `to_radians` / `to_degrees` constants, compiler-rt's `__powidf2` loop).
 
-It also writes and checks two generated outputs (`--write` writes them; a plain run checks them):
+It also writes and checks the generated outputs (`--write` writes them; a plain run checks them):
 - **the corrected oracle**, `tests/golden/math.cr.tsv` (kimiya ADR 0006, bijli ADR 0001): for every class-C row
   whose glibc result is not correctly rounded, the correctly rounded outputs (MPFR), which the harness compares
   against instead of glibc's;
 - **src/crmath_data.cyr**, crtables.py's rendering, with its π and ln 2 and every table's hi checked against MPFR;
-  and **src/crmath_ux_data.cyr**, its render_ux (bijli's longer 2/π), from π checked to 5,100 bits.
+  and **src/crmath_ux_data.cyr**, its render_ux (bijli's longer 2/π), from π checked to 5,100 bits;
+- **tests/rounding_data.cyr**, rounding_cases.py's hard-to-round arguments with MPFR's results;
+- **tests/mie_data.cyr**, the digest of every coefficient of the corpus's long Mie series (check_mie_data).
 
 Run with `python3 -I -B scripts/oracle/validate.py . [--write]` from the repo root. Exit status 0 when every row
 agrees and the generated files are current, 1 otherwise. Copied in spirit from impetus's and kimiya's validate.py.
@@ -40,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mpfr_ref  # noqa: E402  (system MPFR through ctypes)
 import crtables  # noqa: E402  (src/crmath_data.cyr's generator)
-import crtables_k  # noqa: E402  (src/crmath_k_data.cyr's generator, kimiya's ln and atan tables)
+import rounding_cases  # noqa: E402  (tests/rounding_data.cyr's generator)
 
 WRITE = "--write" in sys.argv[2:]
 
@@ -406,16 +408,6 @@ def check_tables(root: Path) -> list:
     for j, (hi, _lo) in enumerate(t["exp2"]):
         if hi != mpfr_ref.bits(mpfr_ref.cr("exp2", j / 64)):
             errs.append(f"crtables: 2^({j}/64) hi is not MPFR's correctly rounded value")
-    for i, (sh, _sl, ch, _cl) in enumerate(t["sincos"]):
-        if sh != mpfr_ref.bits(mpfr_ref.cr("sin", i / 64)) or ch != mpfr_ref.bits(mpfr_ref.cr("cos", i / 64)):
-            errs.append(f"crtables: sin or cos of {i}/64 hi is not MPFR's correctly rounded value")
-    for i, (hi, _lo) in enumerate(t["atan"]):
-        if hi != mpfr_ref.bits(mpfr_ref.cr("atan", i / 64)):
-            errs.append(f"crtables: atan({i}/64) hi is not MPFR's correctly rounded value")
-    for name, want in (("PI_HI", mpfr_ref.atan2(0.0, -1.0)), ("PIO2_HI", mpfr_ref.atan2(1.0, 0.0)),
-                       ("PIO4", mpfr_ref.atan2(1.0, 1.0)), ("PI3O4", mpfr_ref.atan2(1.0, -1.0))):
-        if t[name] != mpfr_ref.bits(want):
-            errs.append(f"crtables: {name} is not MPFR's correctly rounded value")
     path = root / "src/crmath_data.cyr"
     text = crtables.render()
     if WRITE:
@@ -439,15 +431,15 @@ def check_tables(root: Path) -> list:
     else:
         print(f"ok   crmath_ux_data: 2/π from π to {crtables.UX_PREC} bits and 1/ln 10 from ln 10 to "
               f"{crtables.UX_LN10_PREC}, equal to MPFR's")
-    kpath = root / "src/crmath_k_data.cyr"
-    ktext = crtables_k.render()
+    rpath = root / "tests/rounding_data.cyr"
+    rtext = rounding_cases.render()
     if WRITE:
-        kpath.write_text(ktext)
-        print(f"wrote src/crmath_k_data.cyr ({len(ktext.splitlines())} lines)")
-    elif not kpath.exists() or kpath.read_text() != ktext:
-        errs.append("src/crmath_k_data.cyr is not crtables_k.py's output (regenerate with --write)")
+        rpath.write_text(rtext)
+        print(f"wrote tests/rounding_data.cyr ({len(rtext.splitlines())} lines)")
+    elif not rpath.exists() or rpath.read_text() != rtext:
+        errs.append("tests/rounding_data.cyr is not rounding_cases.py's output (regenerate with --write)")
     else:
-        print(f"ok   crmath_k_data: crtables_k.py's output (MPFR {mpfr_ref.VERSION}, 400-bit values)")
+        print("ok   rounding_data: the hard-to-round arguments' results are MPFR's")
     return errs
 
 
@@ -4187,6 +4179,8 @@ def sc_mul(a, b):
 
 
 def sc_digest(a, b) -> int:
+    """The fold the frozen rows hold (m_scattering.rs's): plain FNV-1a, in which two changed sign bits cancel. The
+    corpus can't change it, so tests/mie_data.cyr holds the mixed digest of the same series."""
     h = 0xCBF29CE484222325
     for (ar, ai), (br, bi) in zip(a, b):
         for w in (ar, ai, br, bi):
@@ -4349,10 +4343,16 @@ def sc_mie_flag_inputs(x, mre, mim) -> bool:
     return not (box(mre) and box(mim) and sc_normal(qm) and sc_normal(qz))
 
 
-def sc_mie(x, mre, mim, P, port=False, r18=False, force=False):
+def sc_digest_mixed(a, b) -> int:
+    """fd_digest of the same 4n words: no change of theirs cancels another as signs do in sc_digest."""
+    return fd_digest([w for p, q in zip(a, b) for w in (*p, *q)])
+
+
+def sc_mie(x, mre, mim, P, port=False, r18=False, force=False, digest=sc_digest):
     """mie's outputs as a row writes them (m_scattering.rs's mie_toks); port=True for the exact |m|·x limit, r18=True
     for the port's unbounded path where Rust's m-dependent chain leaves the range (M3 part 2d-2b), its cues mirrored
-    on Rust's doubles; force=True takes that path whatever the cues (the guard's proof)."""
+    on Rust's doubles; force=True takes that path whatever the cues (the guard's proof); digest is the fold of a series
+    longer than SC_SAMPLE."""
     mx_abs, bad = sc_mie_checks(x, mre, mim, P, port)
     if bad:
         return bad
@@ -4451,7 +4451,7 @@ def sc_mie(x, mre, mim, P, port=False, r18=False, force=False):
     for k in ks:
         out += [("f", a_c[k][0]), ("f", a_c[k][1]), ("f", b_c[k][0]), ("f", b_c[k][1])]
     if n > SC_SAMPLE:
-        out.append(("i", sc_digest(a_c, b_c)))
+        out.append(("i", digest(a_c, b_c)))
     return out
 
 
@@ -4664,6 +4664,46 @@ def scattering_corrections(path: Path):
             out.append((fn, ins, wire(want), f"oracle {outs}; correctly rounded primitives give {wire(want)}"))
         return out
     return fixes
+
+
+def render_mie_data(path: Path) -> str:
+    """The text of tests/mie_data.cyr: for each mie row of scattering.tsv with more than SC_SAMPLE coefficients that the
+    transcription can follow (sc_big's are left out), the sphere, n, and sc_digest_mixed of the port's reading
+    (MPFR's primitives, ADR 0002 rows 17 and 18)."""
+    rows = []
+    for fn, _cls, _ins, outs, v in sc_lines(path):
+        if fn != "scattering::mie" or sc_big(*v) or not outs.startswith("f:"):
+            continue
+        n = parse_tok(outs.split(" ", 5)[4])[1]
+        if n <= SC_SAMPLE:
+            continue
+        toks = sc_mie(*v, SC_P_MPFR, True, True, digest=sc_digest_mixed)
+        if toks[4] != ("i", n):
+            raise SystemExit(f"scattering: mie{tuple(v)} has {toks[4]} terms where its row has {n}")
+        rows.append([*(f"0x{f_to_bits(x):016X}" for x in v), str(n), f"0x{toks[-1][1] & FD_U64:016X}"])
+    out = ["# mie_data.cyr — the long Mie series of tests/golden/scattering.tsv (more than 128 terms; all but those at the",
+           "# |m|·x limit, whose recurrence is too long for the model), each with a digest of all its coefficients, for",
+           "# tests/scattering.tcyr. The rows' own fold is blind to two changed signs.",
+           "#",
+           "# GENERATED from the reference model by scripts/oracle/validate.py. Regenerate:",
+           "# python3 -I -B scripts/oracle/validate.py . --write", "",
+           "# (x, m.re, m.im, n, digest).", f"const _T_MIE_N = {len(rows)};",
+           f"var _T_MIE: i64[{5 * len(rows)}] = {{"]
+    text = ["    " + ", ".join(r) for r in rows]
+    return "\n".join(out + [t + "," for t in text[:-1]] + [text[-1], "};"]) + "\n"
+
+
+def check_mie_data(root: Path) -> list:
+    path = root / "tests/mie_data.cyr"
+    text = render_mie_data(root / "tests/golden/scattering.tsv")
+    if WRITE:
+        path.write_text(text)
+        print(f"wrote tests/mie_data.cyr ({len(text.splitlines())} lines)")
+    elif not path.exists() or path.read_text() != text:
+        return ["tests/mie_data.cyr is not the reference model's output (regenerate with --write)"]
+    else:
+        print("ok   mie_data: every coefficient of the corpus's long Mie series, by the model")
+    return []
 
 
 def scattering_adr_rows(path: Path) -> list:
@@ -5787,7 +5827,7 @@ RF_2M480 = 2.0 ** -480
 
 
 def k_two_prod(a, b):
-    """src/crmath_k.cyr's _bj_k_two_prod, operation for operation (Dekker's TwoProduct, Veltkamp's split)."""
+    """src/crmath_kx.cyr's _bj_k_two_prod, operation for operation (Dekker's TwoProduct, Veltkamp's split)."""
     p = a * b
     ca = 134217729.0 * a
     ah = ca - (ca - a)
@@ -12761,6 +12801,7 @@ def main() -> int:
     errs += cx_rows(golden / "complex.tsv")[1]
     errs += fv_rows(root, "field", golden / "field.tsv")[1] + fv_rows(root, "charge", golden / "charge.tsv")[1]
     errs += check_tables(root)
+    errs += check_mie_data(root)
     errs += check_frozen_sources(root)
     errs += check_wave_data(root)
     errs += check_bridge_data(root)

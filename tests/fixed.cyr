@@ -1,0 +1,279 @@
+# fixed.cyr — the elementary functions in src/crmath.cyr's 364-bit fixed point, for the tests that compare the stdlib's
+# correctly rounded functions (ganita, through src/mathx.cyr) with a second computation of the same values.
+#
+# ganita computes on tables, double-double and 128-bit integers; these compute the series, or a CORDIC, in 14 limbs of
+# 28 bits and round once (_bj_cr_round), with an absolute error below 2^-290, so the two share no code and no table.
+# scripts/oracle/cr_verify.py holds _fx_tan, _fx_sin_cos and _fx_atan2 against MPFR (its tan_fx, sin_fx, cos_fx and
+# atan2_fx families). They are slow (tens to hundreds of microseconds a call). Included after tests/lib.cyr.
+
+# 1 when a and b have the same bits.
+#must_use
+fn _fx_same(a: f64, b: f64): i64 {
+    if (_bj_cr_word(a) == _bj_cr_word(b)) { return 1; }
+    return 0;
+}
+
+# The exponent of |x|'s leading bit, for a normal x.
+#must_use
+fn _fx_ilogb(x: f64): i64 {
+    return ((_bj_cr_word(x) >> 52) & 2047) - 1023;
+}
+
+# e^x, for finite 2^-55 ≤ |x| < 746.
+#must_use
+fn _fx_exp(x: f64): f64 {
+    var X[112];
+    var S[112];
+    var ax: f64 = f64_abs(x);
+    _bj_cr_set(&X, ax);
+    var neg = 0;
+    if (x < 0.0) { neg = 1; }
+    var q: f64 = x * _BJ_CR_INVLN2;
+    var k = _bj_cr_exp_fx_parts(&S, &X, neg, q);
+    return _bj_cr_round(&S, k, 0);
+}
+
+# e^x − 1, for 2^-40 ≤ |x| ≤ 18.
+#must_use
+fn _fx_expm1(x: f64): f64 {
+    var X[112];
+    var S[112];
+    var one[112];
+    var ax: f64 = f64_abs(x);
+    _bj_cr_set(&X, ax);
+    var neg = 0;
+    if (x < 0.0) { neg = 1; }
+    var q: f64 = x * _BJ_CR_INVLN2;
+    var k = _bj_cr_exp_fx_parts(&S, &X, neg, q);
+    _bj_cr_shift(&S, &S, k);
+    _bj_cr_set(&one, 1.0);
+    var sg = _bj_cr_sadd(&S, &S, 0, &one, 1);
+    return _bj_cr_round(&S, 0, sg);
+}
+
+# Y = |x| reduced into [0, π/2), and its quadrant mod 4, for finite |x| ≥ 2^-27.
+fn _fx_reduce(Y, x: f64): i64 {
+    var ax: f64 = f64_abs(x);
+    if (ax < 0.78) {
+        _bj_cr_set(Y, ax);
+        return 0;
+    }
+    var w = _bj_cr_word(ax);
+    return _bj_ux_reduce(Y, (w & 4503599627370495) | 4503599627370496, (w >> 52) - 1075);
+}
+
+# sin x (want_sin 1) or cos x (0), for finite |x| ≥ 2^-27.
+#must_use
+fn _fx_sin_cos(x: f64, want_sin): f64 {
+    var Y[112];
+    var D[112];
+    var quad = _fx_reduce(&Y, x);
+    # sin(y + qπ/2) is sin y, cos y, −sin y, −cos y; cos(y + qπ/2) is cos y, −sin y, −cos y, sin y.
+    var use_sin = want_sin;
+    if ((quad & 1) == 1) { use_sin = 1 - want_sin; }
+    var neg = 0;
+    if (want_sin == 1 && quad >= 2) { neg = 1; }
+    if (want_sin == 0 && (quad == 1 || quad == 2)) { neg = 1; }
+    if (want_sin == 1 && x < 0.0) { neg = 1 - neg; }
+    _bj_cr_sin_cos_series(&D, &Y, use_sin);
+    return _bj_cr_round(&D, 0, neg);
+}
+
+# tan x, for finite |x| ≥ 2^-27: S/C for an even quadrant and −C/S for an odd one, the divisor scaled by 2^e into
+# [2, 4), its reciprocal by Newton. No double is within 2^-61 of a multiple of π/2, so neither S nor C is smaller.
+#must_use
+fn _fx_tan(x: f64): f64 {
+    var Y[112];
+    var S[112];
+    var C[112];
+    var D[112];
+    var R[112];
+    var Q[112];
+    var quad = _fx_reduce(&Y, x);
+    _bj_cr_sin_cos_series(&S, &Y, 1);
+    _bj_cr_sin_cos_series(&C, &Y, 0);
+    var num = &S;
+    var den = &C;
+    var neg = 0;
+    if ((quad & 1) == 1) {
+        num = &C;
+        den = &S;
+        neg = 1;
+    }
+    if (x < 0.0) { neg = 1 - neg; }
+    var md: f64 = _bj_cr_round(den, 0, 0);
+    var e = 1 - _fx_ilogb(md);
+    _bj_cr_shift(&D, den, e);
+    var dd: f64 = _bj_cr_ldexp(md, e);
+    _bj_cr_recip(&R, &D, dd);
+    _bj_cr_mul(&Q, num, &R);
+    return _bj_cr_round(&Q, e, neg);
+}
+
+# T = atan(2^-k) for 0 ≤ k ≤ 364: π/4 for k = 0, else Σ (−1)^n·2^(−k(2n + 1))/(2n + 1) while the term's bit is within
+# the fixed point.
+fn _fx_atan_pow2(T, k) {
+    if (k == 0) {
+        _bj_cr_div_small(T, &_bj_cr_pio2, 2);
+        return 0;
+    }
+    var t[112];
+    _bj_cr_zero(T);
+    var n = 0;
+    while (k * (2 * n + 1) <= 364) {
+        _bj_cr_zero(&t);
+        var e = k * (2 * n + 1);
+        var j = (e + 27) / 28;
+        store64(&t + j * 8, 1 << (28 * j - e));
+        if (n > 0) { _bj_cr_div_small(&t, &t, 2 * n + 1); }
+        if ((n & 1) == 0) { _bj_cr_add(T, T, &t); } else { _bj_cr_sub(T, T, &t); }
+        n = n + 1;
+    }
+    return 0;
+}
+
+# atan2(y, x) by vectoring CORDIC, for finite nonzero y and x whose magnitudes are within 2^250 of each other.
+#must_use
+fn _fx_atan2(y: f64, x: f64): f64 {
+    var num: f64 = f64_abs(y);
+    var den: f64 = f64_abs(x);
+    var swap = 0;
+    if (num > den) {
+        var t: f64 = num;
+        num = den;
+        den = t;
+        swap = 1;
+    }
+    var se = 0 - _fx_ilogb(den);
+    num = _bj_cr_ldexp(num, se);
+    den = _bj_cr_ldexp(den, se);
+    var X[112];
+    var Y[112];
+    var XS[112];
+    var YS[112];
+    var P[112];
+    var N[112];
+    var Z[112];
+    var AT[112];
+    _bj_cr_set(&X, den);
+    _bj_cr_set(&Y, num);
+    _bj_cr_zero(&P);
+    _bj_cr_zero(&N);
+    # Y is held as a magnitude and a sign (ys 1 for negative); X only grows.
+    var ys = 0;
+    var k = 0;
+    while (k < 364 && _bj_cr_is_zero(&Y) == 0) {
+        _bj_cr_shr(&XS, &X, k);
+        _bj_cr_shr(&YS, &Y, k);
+        _bj_cr_add(&X, &X, &YS);
+        var acc = &P;
+        if (ys == 1) { acc = &N; }
+        # Y ≥ 0: Y − X·2^-k and the angle grows by atan(2^-k); Y < 0: Y + X·2^-k and it shrinks.
+        ys = _bj_cr_sadd(&Y, &Y, ys, &XS, 1 - ys);
+        _fx_atan_pow2(&AT, k);
+        _bj_cr_add(acc, acc, &AT);
+        k = k + 1;
+    }
+    var zs = _bj_cr_sadd(&Z, &P, 0, &N, 1);
+    if (swap == 1) { zs = _bj_cr_sadd(&Z, &_bj_cr_pio2, 0, &Z, 1 - zs); }
+    if (x < 0.0) {
+        var PI[112];
+        _bj_cr_add(&PI, &_bj_cr_pio2, &_bj_cr_pio2);
+        zs = _bj_cr_sadd(&Z, &PI, 0, &Z, 1 - zs);
+    }
+    var neg = zs;
+    if (y < 0.0) { neg = 1 - neg; }
+    return _bj_cr_round(&Z, 0, neg);
+}
+
+# x^y, for a positive normal x and a normal result.
+#must_use
+fn _fx_pow(x: f64, y: f64): f64 {
+    var s, e = _bj_ux_pow(x, 0, y);
+    var sf: f64 = s;
+    return _bj_cr_ldexp(sf, e);
+}
+
+# The midpoint of |y| and the double d ulps from it, into M.
+fn _fx_mid(M, y: f64, d) {
+    var B[112];
+    var ay: f64 = f64_abs(y);
+    var ny: f64 = _bj_cr_from_word(_bj_cr_word(ay) + d);
+    _bj_cr_set(M, ay);
+    _bj_cr_set(&B, ny);
+    _bj_cr_add(M, M, &B);
+    _bj_cr_div_small(M, M, 2);
+    return 0;
+}
+
+# 1 when y is asin x rounded to nearest, for 2^-26 ≤ |x| < 1: |x| lies between the sines of the midpoints either side
+# of |y|, and y has x's sign.
+#must_use
+fn _fx_asin_is(x: f64, y: f64): i64 {
+    var X[112];
+    var M[112];
+    var S[112];
+    if ((x < 0.0) != (y < 0.0)) { return 0; }
+    var ax: f64 = f64_abs(x);
+    _bj_cr_set(&X, ax);
+    _fx_mid(&M, y, 0 - 1);
+    _bj_cr_sin_cos_series(&S, &M, 1);
+    if (_bj_cr_cmp(&S, &X) > 0) { return 0; }
+    _fx_mid(&M, y, 1);
+    _bj_cr_sin_cos_series(&S, &M, 1);
+    if (_bj_cr_cmp(&S, &X) < 0) { return 0; }
+    return 1;
+}
+
+# 1 when y is acos x rounded to nearest, for 2^-26 ≤ |x| < 1: the cosines of the midpoints either side of y lie either
+# side of x (for x < 0, sin(y − π/2) = −x).
+#must_use
+fn _fx_acos_is(x: f64, y: f64): i64 {
+    var X[112];
+    var M[112];
+    var S[112];
+    if (!(y > 0.0)) { return 0; }
+    var ax: f64 = f64_abs(x);
+    _bj_cr_set(&X, ax);
+    var neg = 0;
+    if (x < 0.0) { neg = 1; }
+    for (var d = 0 - 1; d <= 1; d = d + 2) {
+        _fx_mid(&M, y, d);
+        if (neg == 1) {
+            if (_bj_cr_cmp(&M, &_bj_cr_pio2) < 0) { return 0; }
+            _bj_cr_sub(&M, &M, &_bj_cr_pio2);
+        } elif (_bj_cr_cmp(&M, &_bj_cr_pio2) > 0) {
+            return 0;
+        }
+        _bj_cr_sin_cos_series(&S, &M, neg);
+        # |x| is cos y for x ≥ 0, falling in y, and sin(y − π/2) for x < 0, rising.
+        var c = _bj_cr_cmp(&S, &X);
+        if (neg == 0) { c = 0 - c; }
+        if (c * d < 0) { return 0; }
+    }
+    return 1;
+}
+
+# 1 when c is √(x² + y²) rounded to nearest, for x and y in ±[2^-60, 2^12]: x² + y² lies between the squares of the
+# midpoints either side of c. Exact: no operand has a bit below 2^-112, no square below 2^-224.
+#must_use
+fn _fx_hypot_is(x: f64, y: f64, c: f64): i64 {
+    var A[112];
+    var B[112];
+    var M[112];
+    var ax: f64 = f64_abs(x);
+    var ay: f64 = f64_abs(y);
+    _bj_cr_set(&A, ax);
+    _bj_cr_mul(&A, &A, &A);
+    _bj_cr_set(&B, ay);
+    _bj_cr_mul(&B, &B, &B);
+    _bj_cr_add(&A, &A, &B);
+    if (!(c > 0.0)) { return 0; }
+    _fx_mid(&M, c, 0 - 1);
+    _bj_cr_mul(&M, &M, &M);
+    if (_bj_cr_cmp(&M, &A) > 0) { return 0; }
+    _fx_mid(&M, c, 1);
+    _bj_cr_mul(&M, &M, &M);
+    if (_bj_cr_cmp(&M, &A) < 0) { return 0; }
+    return 1;
+}

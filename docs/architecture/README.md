@@ -10,10 +10,10 @@ file includes another: each resolves against what precedes it in that order.
 
 | Layer | Files | What it holds |
 |---|---|---|
-| Correctly rounded math | `crmath.cyr` (+ `crmath_data.cyr`), `crmath_k.cyr` (+ `crmath_k_data.cyr`), `crmath_kx.cyr`, `crmath_mono.cyr`, `crmath_ux.cyr` (+ `crmath_ux_data.cyr`), `crmath_gamma.cyr` | exp, sin, cos, tan, sinh, cosh, hypot, pow, atan2, acos, asin, ln, log10, expm1, correctly rounded and target-independent (impetus's and kimiya's, with bijli's own); monomials rounded once; binary64 with an unbounded exponent for the range edges; the Lorentz factor |
+| Correctly rounded math | `crmath.cyr` (+ `crmath_data.cyr`), `crmath_kx.cyr`, `crmath_mono.cyr`, `crmath_ux.cyr` (+ `crmath_ux_data.cyr`), `crmath_gamma.cyr` | what the stdlib doesn't have, correctly rounded and target-independent: sinh and cosh; monomials rounded once; e^x, ln, log₁₀, pow, sin and cos of binary64 with an unbounded exponent, for the range edges; the Lorentz factor. exp, expm1, sin, cos, tan, hypot, pow, atan2, atan, acos, asin, ln and log10 are ganita's `_cr` functions |
 | Exact tests | `crmath_cmp.cyr`, `crmath_vx.cyr`, `crmath_edge.cyr` | the exact Singularity threshold, 3-vector chains at a range edge, the per-cell rule of the FDTD updates and the rationals rounded once |
-| Std semantics | `mathx.cyr`, `constants.cyr` | Rust's f64 methods (min and max with −0 < +0, clamp, the predicates, `powi`), the physical constants |
-| Text, errors, logging | `fmtf.cyr`, `text.cyr`, `error.cyr`, `log.cyr` | Rust's Display, Debug and serde_json number forms; the bounded text consumers format into; the `BJ_ERR_*` codes and the per-thread last-error record; logging on sakshi |
+| Std semantics | `mathx.cyr`, `constants.cyr` | Rust's f64 methods (min and max with −0 < +0, clamp, the predicates, `powi`; the transcendentals, on ganita), the physical constants |
+| Text, errors, logging | `fmtf.cyr`, `text.cyr`, `error.cyr`, `log.cyr` | Rust's Display, Debug, `{:e}` and `{:.p}` of an f64, on the stdlib's float text; the bounded text consumers format into; the `BJ_ERR_*` codes and the per-thread last-error record; logging on sakshi |
 | Fields and charges | `field.cyr`, `maxwell.cyr`, `charge.cyr`, `material.cyr` | `BjFieldVector`, point charges, dipoles, multipoles, Green's functions; Maxwell's equations; `BjPointCharge` and the Lorentz force; `BjMaterial` and bound charges |
 | Waves and circuits | `wave.cyr` (+ `wave_data.cyr`), `circuit.cyr` | plane waves, Snell and Fresnel, waveguides, antennas; DC and transient circuits |
 | Relativity and optics | `relativity.cyr`, `complex.cyr`, `polarization.cyr`, `scattering.cyr`, `beam.cyr` | the EM tensor, transforms, four-vectors, retarded fields; `BjComplex` and the time convention (e^{+jωt}, stated once here); Jones, Stokes and Mueller; Mie and Rayleigh; Gaussian beams, ABCD, resonators, HG and LG modes |
@@ -52,9 +52,9 @@ Files named `*_data.cyr` are generated (by `scripts/oracle/`) or frozen from Rus
 
 ## Dependencies and consumers
 
-- **Stdlib only**: syscalls, string, alloc, str, fmt, io, vec, args, math, ganita, tagged, result, fnptr, freelist,
+- **Stdlib only**: syscalls, string, alloc, str, fmt, float_text, io, vec, args, math, ganita, tagged, result, fnptr, freelist,
   mmap, overflow, atomic, thread_local, sakshi (logging) and bayan (JSON); sandhi (HTTP/TLS) for `[lib.ai]` alone,
-  never in the default bundle. No hisab: `BjComplex` and the math are bijli's own.
+  never in the default bundle. No hisab: `BjComplex` is bijli's own.
 - **Consumers**: prakash (optics) and tanmatra (atomic physics) use the bridges; kiran (the game engine) and joshua
   (simulation) the whole library; soorat renders the soorat structs. `docs/development/state.md` keeps the list.
 

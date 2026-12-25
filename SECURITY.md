@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| 2.0.x (Cyrius) | ✅ |
+| 2.x (Cyrius) | ✅ |
 | 1.x (the Rust crate) | ❌ — retired: Rust 1.2.0 is the port's specification only ([ADR 0003](docs/adr/0003-retire-the-rust-tree.md)) |
 
 ## Reporting a Vulnerability

@@ -3,7 +3,7 @@
 Measurements that set the parity classes and the M1+ implementation choices (port plan §7). The oracle is Rust
 bijli 1.2.0 (tag `1.2.0`, `c95fd30`) on **glibc 2.44**, x86_64 with FMA: Rust std's f64 methods call the host
 libm, except `cbrt` (compiler-builtins) and `powi` (compiler-rt). The port is Cyrius 6.7.18 with ganita 1.2.15
-and no hisab. References: MPFR 4.2.2 for correctly rounded values, Python's IEEE doubles for the exact functions.
+(6.7.24 with ganita 1.5.1 from §153 on) and no hisab. References: MPFR 4.2.2 for correctly rounded values, Python's IEEE doubles for the exact functions.
 
 ## 1. Semantics (M0 steps 4–5, 2026-11-11, x86_64 Linux ELF)
 
@@ -117,7 +117,7 @@ match the corrected values (kimiya ADR 0006).
 | p9 | a field callback per step (trace_field_line) | direct 50.1 ns/step, `callptr` on a fn pointer 49.8 ns, a capturing closure 61.7 ns (+23 %); identical bits | closures for the public callbacks; the cost is small against a step |
 | p10 | `row_diff` four ways against Rust's | all four **bit-identical to Rust** (digest `bb2c6a49c09f2a7b`). Rust 0.84 ns/cell; Cyrius `*f64` index 5.7, pointer step 5.5, unrolled 5.1, **`f64v_*` 1.26 ns** | FDTD kernels on `f64v_*` (with a scalar tail: the open lane-multiple bug), a scalar reference kept for tests |
 | p11 | Rust's `.sum()` | a left fold from −0.0 (§3) | sums start from `-0.0` |
-| p12 | Touchstone text: `f64_parse_n` and bayan's digits on 120,018 strings (repr, %E, %g, integers, ±0, subnormals, overflow, 30-digit strings) | `f64_parse_n` **= Rust's parse on all 120,018**. bayan's output always reads back, but is **longer than the shortest digits on 104 values** (`3.2557220000000003e+77` for `3.255722e77`) | parse with `f64_parse_n`; write Rust's `{:e}` / `{}` with impetus's `src/fmtf.cyr` (shortest digits, proven against Rust's Display), not bayan |
+| p12 | Touchstone text: `f64_parse_n` and bayan's digits on 120,018 strings (repr, %E, %g, integers, ±0, subnormals, overflow, 30-digit strings) | `f64_parse_n` **= Rust's parse on all 120,018**. bayan's output always reads back, but is **longer than the shortest digits on 104 of them** (`3.2557220000000003e+77` for `3.255722e77`) | parse with `f64_parse_n`; write Rust's `{:e}` / `{}` with impetus's `src/fmtf.cyr` (shortest digits, proven against Rust's Display), not bayan |
 | p13 | one 3D Yee cell-step, scalar, 30³ | **1,282 µs/step** (47.5 ns per cell-step, 4.3× Rust's 298 µs) | Rust's largest 3D CPML test (about 45M cell-steps) takes about 2 s: full-size class-T scenarios fit `cyrius test` |
 | p14 | the last-error record (ADR 0002 row 4) on two threads | each thread reads back only its own payload (100,000 sets each); the main thread's record is separate | `thread_local_alloc()` slot → a per-thread 32-byte record |
 
@@ -8197,3 +8197,97 @@ mutation.
   target at a time: 33 units, 2,943 assertions, the same parity summary, and the 520 digests equal to ELF's. Only the
   recorded warnings appear: `tests/ai.tcyr`'s static-data advisory, and on PE the six `dynlib`/`fdlopen` syscall
   lines. **2.0.1 is ready to tag.**
+
+
+## 153. 2.1.0: the move to cyrius 6.7.24 (2026-12-24)
+
+- **The pin**: 6.7.18 to 6.7.24. With it come ganita 1.2.15 to 1.5.1, bayan to 1.11.7, sakshi to 2.7.1 and, for the
+  ai client, sandhi to 1.14.10. `float_text` joins `[deps] stdlib`, and both sidecars list it.
+- **The correctly rounded functions are ganita's** (`ganita_f64_*_cr`, 6.7.19; plan §10 G1). bijli's copies went:
+  impetus's exp, sin, cos, sincos, hypot, pow and atan2, kimiya's ln, log10, expm1 and acos, bijli's tan and asin.
+  - Before the switch, the two sets ran against each other on 650,000 argument pairs, over every binade, the
+    thresholds and the special values. Every result that is a number in both was equal bit for bit.
+  - What changes with a NaN (ADR 0002 row 50), from 2.0.1 beside 2.1.0 on 36 special values, every pair of them for
+    pow, atan2 and hypot, 4,392 results. An invalid sin, cos, tan or pow gives the positive quiet NaN on x86_64 too.
+    exp, expm1, ln, log10, sin, cos, tan, asin and acos quiet a signaling NaN, which they returned as it came;
+    sinh and cosh, still bijli's, did the same and quiet it now. pow(sNaN, ±0) and pow(1, sNaN) are NaN, where they
+    were 1. Nothing else differs, and x86_64 and aarch64 give the same 4,392 words.
+  - `scripts/oracle/cr_verify.py` checks the same functions against MPFR 4.2.2 through `src/mathx.cyr`: 20,000
+    arguments a function on x86_64, 8,000 on x86_64 and aarch64, 0 mismatches.
+  - Kept: sinh and cosh, the 364-bit fixed point, the exact forms and the unbounded exponent. `src/crmath_kx.cyr` is
+    regenerated from kimiya 2.1.0 by `scripts/port/kimiya_closure.py`.
+  - ns a call, 2.0.1's own against ganita's, on a loaded machine: exp 133 → 63, sin 203 → 130, cos 201 → 123, tan 302
+    → 259, atan2 1,162 → 142, pow 979 → 157, acos 172 → 163, sin past 2^20 27,000 → 906. expm1, ln, log10 and asin
+    read equal within the noise.
+- **The text of a float is the stdlib's** (`lib/float_text.cyr`, 6.7.23). `src/fmtf.cyr` keeps BjText and the exact
+  integers. The JSON writers print serde_json's own notation: the 18,788 `serde_json::f64` rows run through the
+  writers' printer now, byte for byte. bayan's printer (Grisu2), which 2.0.x used for an f64, wrote more digits
+  than the shortest on 104 of probe p12's 120,018 numbers: one more on 48 of them, 2 to 12 more on 56. An f32's text
+  was serde_json's already (§134) and is unchanged: on 200,753 f32 bit patterns, the edges of every normal binade
+  among them, 2.0.1's printer and the stdlib's wrote the same.
+- **bayan's tree reads as serde_json does** (1.11.7): `-0` as −0.0, integers to u64::MAX exactly and past it as the
+  nearest double, raw control characters and bytes that are not UTF-8 refused, and each number's place in the text.
+  The pre-pass and the number index of §146 went. The refusal texts moved with it.
+- **The FDTD updates' scan** (`src/crmath_edge.cyr`): the per-cell marker of ADR 0002 row 18 passes four cells at one
+  test where every product is a normal double, and at a second where all four are quiet. A packed classification on
+  `iv_*`'s two lanes (6.7.22) took three to four passes and gained nothing.
+  - The scalar tails went: the packed verbs write n words exactly since 6.7.19 (probe p19), so a row's last cells take
+    the same path as the others.
+  - `tests/fdtd2d.tcyr` holds each condition: rows that put one deciding cell in every place of a group of four and of
+    the last cells, against the scalar rule. A mutant of each condition fails it.
+- **`propagate_beam`**: the Singularity threshold is decided on the fast path's own denominator where that is at least
+  twice the threshold within the fast path's error budget, else by the exact test as before. 736 → 686 ns with a lens
+  in the system. `f64_fma` in the products (691 ns) and an inlined TwoSum (700 ns) gained nothing, so neither stayed.
+- **The ai client**: sandhi's one deadline (`total_ms`) covers the name lookup, the connect, the TLS handshake, the
+  reads and the writes since 1.14.1, so the three per-step options of §145 went. `tests/ai.tcyr` drips a TLS handshake
+  a byte at a time against it. On 6.7.18 that test fails, and so do the ones that an exchange leaves nothing on the
+  bump heap.
+  - Bytes left on the bump heap by one call, `alloc_used()` around `register_agent`, 2.0.1 → 2.1.0: over http 408 → 0
+    (424 → 0 for `localhost`), over https 175,312 → 0, and 19,936 → 0 when a dripping handshake is given up.
+  - A process's first https exchange also leaves the TLS stack's set-up, once: mostly the system's trust roots, read
+    and parsed for every later one. With that call's own bytes it is 2,008,808 → 1,564,824, or 1,373,816 → 1,367,192
+    at the dripping handshake. `tests/ai.tcyr` measures the second TLS exchange of its run.
+  - On the freelist that test counts live blocks (`fl_live_count`, in poison mode): 0 are left. The arena's position,
+    which other tests compare, is a high-water mark: on PE it moves by one 4 KB block in the first http exchange and
+    not in the next four.
+  - The https registrations that succeed were measured by hand, against a local server whose test root was added to a
+    private copy of the trust store; the suite has no TLS server that completes a handshake.
+- **memset** stores words since 6.7.19, so §152's `_bj_zero` went; its 48 callers use memset.
+- **Poison**: the whole suite passes with freelist's poison mode on, so no block is read before it is written. That
+  matters since 6.7.22, whose freelist hands freed mappings of 4 KB to 256 KB back with their old bytes.
+- **A blind digest in the corpus**: the frozen `scattering::mie` rows fold a series of more than 128 terms with plain
+  FNV-1a (§9's v1), in which two changed sign bits cancel; the rest of the harness has had v2 since M1. The rows stay as
+  they are. `tests/mie_data.cyr` holds validate.py's v2 digest of every coefficient of those series, 21 of the 27 (the
+  other six, at the |m|·x limit, have a recurrence too long for the model), and `tests/scattering.tcyr` compares
+  bijli's: all equal. With the signs of two unsampled coefficients flipped, the parity rows still pass and that test
+  fails.
+- **A finding in the tests**: `tests/soorat.tcyr` died under wine, on 6.7.18 too. Its refused counts, 2^40 of a 20-byte
+  record, are 20 TiB, which this host maps (`vm.overcommit_memory` is 1). They are 2^50 now, past any address space.
+- **Upstream, what is left**: a trait default inherited from another file is private to the trait's file, and a
+  generic impl header is refused (probe p20, both still at 6.7.24). The plan's §10 lists the state of every item.
+  `#derive(Serialize)`'s pairs decoder, on 2.0.1's roadmap as a defect to file, fills a `Vec<struct>` field since
+  6.7.19: probe p5 runs it now, and gives 0 elements at 6.7.18, 1 at 6.7.24.
+- **Mutants of the changed code**: each condition of the four-cell scan and of the fast threshold, and each new branch
+  of the JSON reader, fails a test when it is flipped or dropped. So do sinh and cosh returning a signaling NaN as it
+  came, pow ignoring one, and a block left on either heap by an exchange. Two survive: the bound on the threshold's
+  relative error, which only sends a call to the exact path, and the JSON reader's answer for a number past the first
+  4 GiB of a text, which no test holds.
+- **The bench**: on a loaded machine (load average 25 to 57), 2.0.1 beside 2.1.0, eight alternating runs of the 117
+  rows and twelve of a small program for the steps. 2.0.1's own source built by 6.7.24 ran beside both, to tell the
+  toolchain's share from bijli's. The median row takes 0.62 of 2.0.1's time.
+  - A step's share of 2.0.1's time (median of twelve), the toolchain's alone in brackets: 1D 1,000 cells 0.62 (0.69),
+    2D TM 100 × 100 0.63 (0.74), with a CPML 0.64 (0.71), 3D 30³ and its energy 0.68 (0.72), with a CPML 0.64 (0.70).
+  - The JSON writers: by 6.7.24 bayan's own printer writes these documents 3 to 4 times faster, and the exact printer
+    has no fast path. A value of 17 digits takes 1.7 to 2.6 µs, against bayan's 0.4 to 0.6, and about 9 µs far from
+    1. So a Mie result's document is 224 → 263 µs and a Mueller matrix's 21.4 → 23.7 (57 and 6.1 with bayan's
+    printer), and short numbers are 0.27 to 0.31 of 2.0.1's time. The exact text was kept: speed is measured, not
+    gated (plan §0.1). It is on the roadmap's upstream list.
+  - The rows no change of bijli's reaches (field, maxwell, charge, material) read equal in 25 short paired runs of the
+    two builds by 6.7.24.
+  - The bench record keeps 2.0.1's column, taken with nothing else running.
+- **Result**: every step of `.github/workflows/ci.yml` passes at 6.7.24. 21 modules, 645,972 ok, 0 failed, 124,155
+  accepted (ADR 01: 43,087; ADR 0002: 81,068), as in 2.0.1. validate.py checks 770,127 rows with 0 problems. Coverage
+  is 449 of 449. The API snapshot has 2,342 public fns (2,194 in 2.0.1): the difference is the stdlib's, and bijli's
+  449 are unchanged. The whole suite passes on x86_64 ELF, x86_64 PE (under wine) and aarch64 (under qemu): 33 units,
+  2,987 assertions, and the 520 digests equal to 2.0.1's. The only warning is `tests/ai.tcyr`'s static-data advisory;
+  6.7.18's six `dynlib`/`fdlopen` syscall lines on PE are gone.

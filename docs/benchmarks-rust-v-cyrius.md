@@ -6,6 +6,8 @@
 
 **Rust column**: Rust 1.2.0's bench-history.csv (scripts/rust_1_2_0.json), run `2026-11-12T03:15:21Z` at `c95fd30` (the 1.2.0 tag's source), criterion medians. Taken under load (kimiya's gates ran beside it: load average about 2.6, median CI width 0.8 %, p90 4.2 %, max 13 %), so a ratio within the Rust row's own noise is read as parity (port plan §5 P4).
 
+**Cyrius column**: bijli 2.0.1 on cyrius 6.7.18, 2026-11-18, with nothing else running. 2.1.0 was measured beside 2.0.1 on a loaded machine, so its rows are ratios to these, in docs/development/port-parity.md §153.
+
 **80 Rust benches:** 80 twinned, 0 not applicable, 0 pending.
 
 | Rust bench | Rust | Cyrius twin | Cyrius | Cyrius / Rust |

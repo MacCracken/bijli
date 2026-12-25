@@ -247,6 +247,45 @@ fn cyrius_rf_json(): i64 {
     return 0;
 }
 
+# The freelist refusing every allocation after the first k, for k from 0 until a read of a two-point TouchstoneData
+# succeeds: each refused read is Allocation with `out` empty, and gives back what it had.
+fn cyrius_json_refused_allocations(): i64 {
+    test_group("cyrius_json_refused_allocations");
+    var doc = cat2("[1,50.0,[1e9,2e9],[[1,[[[0.5,0.1]]],[50]],",
+      "{\"z0\":[50],\"s\":[[{\"re\":0.3,\"im\":-0.2}]],\"ports\":1}]]");
+    var d: BjTouchstoneData;
+    var fl0 = _fl_arena_pos;
+    var refused = 0;
+    var bad = 0;
+    var done = 0;
+    for (var k = 0; k < 64 && done == 0; k = k + 1) {
+        d.points = 9;
+        fl_fail_after(k);
+        var t, v = BjTouchstoneData_from_json(doc, strlen(doc), &d);
+        fl_fail_after(0 - 1);
+        if (is_ok(t) == 1) {
+            done = 1;
+        } else {
+            refused = refused + 1;
+            if (v != BJ_ERR_ALLOCATION || d.points != 0) { bad = bad + 1; }
+            if (k == 0 && text_is(bj_last_error_display(),
+                "allocation failed: the JSON reader's decode region can't grow") != 1) { bad = bad + 1; }
+        }
+    }
+    assert(done == 1 && d.points == 2 && refused > 1, "refused until the last allocation it needs is served");
+    assert_eq(bad, 0, "each refusal is Allocation, out empty, the first one's reason the decode region");
+    BjTouchstoneData_free(&d);
+    var again = 0;
+    for (var j = 0; j < 200; j = j + 1) {
+        fl_fail_after(refused - 1);
+        var tj, vj = BjTouchstoneData_from_json(doc, strlen(doc), &d);
+        fl_fail_after(0 - 1);
+        if (is_err_result(tj) == 1 && vj == BJ_ERR_ALLOCATION) { again = again + 1; }
+    }
+    assert(again == 200 && _fl_arena_pos == fl0, "200 reads refused at the last allocation: the arena did not grow");
+    return 0;
+}
+
 # The FDTD types (M5 part 1f): the text of each, round trips, a grid's free lengths, an eigenmode result's equal ones
 # (ADR 0002 row 36), out left alone.
 fn cyrius_fdtd_json(): i64 {
@@ -258,8 +297,8 @@ fn cyrius_fdtd_json(): i64 {
     var dm: BjDrudeMaterial = BjDrudeMaterial_gold();
     var sb2 = str_builder_new();
     var t2, v2 = BjDrudeMaterial_to_json(&dm, sb2);
-    var w2 = "{\"eps_inf\":1.0,\"omega_p\":13700000000000000.0,\"gamma\":40500000000000.0}";
-    assert(is_ok(t2) == 1 && built_is(sb2, w2) == 1, "DrudeMaterial, bayan's notation");
+    var w2 = "{\"eps_inf\":1.0,\"omega_p\":1.37e+16,\"gamma\":40500000000000.0}";
+    assert(is_ok(t2) == 1 && built_is(sb2, w2) == 1, "DrudeMaterial, an exponent from 1e16 as serde_json writes it");
     var om: BjLorentzMaterial = BjLorentzMaterial_new(2.0, -0.0, 1.5, 0.25);
     var sb3 = str_builder_new();
     var t3, v3 = BjLorentzMaterial_to_json(&om, sb3);
@@ -269,7 +308,7 @@ fn cyrius_fdtd_json(): i64 {
     var sb4 = str_builder_new();
     var t4, v4 = BjDebyeMaterial_to_json(&bm, sb4);
     var w4 = "{\"eps_inf\":4.9,\"eps_s\":78.4,\"tau\":8.27e-12}";
-    assert(is_ok(t4) == 1 && built_is(sb4, w4) == 1, "DebyeMaterial, a small τ in bayan's exponent form");
+    assert(is_ok(t4) == 1 && built_is(sb4, w4) == 1, "DebyeMaterial, a small τ in exponent form");
     var g: BjNonUniformGrid;
     var tg, vg = BjNonUniformGrid_uniform(2, 1, 0, 0.001, &g);
     var sb5 = str_builder_new();
@@ -425,7 +464,8 @@ fn cyrius_fdtd2d_json(): i64 {
       "\"kappa_max\":1,\"alpha_max\":0}");
     var t11, v11 = BjCpmlParams_from_json(doc11, strlen(doc11), &r11);
     assert(is_err_result(t11) == 1 && v11 == BJ_ERR_DESERIALIZE && r11.thickness == 3
-      && reason_is("invalid type: floating point, expected usize") == 1,
+      && reason_is(
+        "invalid value: integer `9223372036854775808`, expected a usize below 2^63 (ADR 0002 row 36)") == 1,
       "a thickness past 2^63 − 1 refused (ADR 0002 row 36), out untouched");
     var doc12 = "{\"thickness\":-1,\"grading_order\":3,\"sigma_ratio\":1,\"kappa_max\":1,\"alpha_max\":0}";
     assert(read_cp(doc12, &r11) == 0 && reason_is("invalid value: integer `-1`, expected usize") == 1
@@ -479,8 +519,8 @@ fn main(): i64 {
     var fv: BjFieldVector = BjFieldVector_new(10000000000000000.0, 0.0000001, minf);
     var sb3 = str_builder_new();
     var t3, v3 = BjFieldVector_to_json(&fv, sb3);
-    assert(built_is(sb3, "{\"x\":10000000000000000.0,\"y\":1e-7,\"z\":null}") == 1,
-      "bayan's notation (serde_json writes 1e16), ±∞ as null");
+    assert(built_is(sb3, "{\"x\":1e+16,\"y\":1e-7,\"z\":null}") == 1,
+      "serde_json's notation from 1e16 and below 1e-5, ±∞ as null");
     var pos: f64[3];
     pos[0] = 1.0;
     pos[1] = -2.0;
@@ -502,14 +542,15 @@ fn main(): i64 {
     var t6, v6 = BjComplex_to_json(&c, sb5);
     str_builder_add_cstr(sb5, "]");
     assert(built_is(sb5, "[{\"re\":1.0,\"im\":0.1},{\"re\":1.0,\"im\":0.1}]") == 1, "a writer appends to the builder");
-    # The longest numbers bayan writes: −f64::MAX (24 bytes), the smallest subnormal, 21-digit integers, 0.00000ddd…
+    # The longest numbers a writer writes, −f64::MAX and −1.2345678901234567e-100 (24 bytes), and other extremes: the
+    # smallest subnormal, a power past 1e20, −2^63.
     var big: BjPointCharge;
     var longest: i64[8];
     longest[0] = 0xFFEFFFFFFFFFFFFF;
     longest[1] = 0x8000000000000001;
     longest[2] = 0xC4EB1DAC0B9F2FEB;
     longest[3] = 0x800FFFFFFFFFFFFF;
-    longest[4] = 0x3EB4B6231ABFD271;
+    longest[4] = 0xAB31482FE620C5D2;
     longest[5] = 0xBEB4B6231ABFD271;
     longest[6] = 0x444B1AE4D6E2EF4F;
     longest[7] = 0xC3E0000000000001;
@@ -561,7 +602,7 @@ fn main(): i64 {
     x = v.x;
     assert(x == 1.0, "an unknown key's x is not the field x");
     assert(read_fv("{\"x\":-0,\"y\":9223372036854775808,\"z\":-18446744073709551616}", &v) == 1,
-      "-0 and integers past i64 (bayan's tree reads neither as serde_json does: the reader rewrites them)");
+      "-0 and integers past i64, read as f64s");
     assert(load64(&v) == 0x8000000000000000, "-0 is -0.0");
     assert(load64(&v + 8) == 0x43E0000000000000 && load64(&v + 16) == 0xC3F0000000000000, "2^63 and -2^64 exactly");
     assert(read_fv("{\"x\":1.7976931348623158e308,\"y\":2.4703282292062328e-324,\"z\":1e-400}", &v) == 1,
@@ -576,6 +617,9 @@ fn main(): i64 {
     assert(refused_fv("[1,2]", "invalid length 2, expected struct FieldVector with 3 elements") == 1, "a short array");
     assert(refused_fv("[1,2,3,4]", "invalid length 4, expected struct FieldVector with 3 elements") == 1, "a long one");
     assert(refused_fv("true", "invalid type: boolean, expected struct FieldVector") == 1, "not a struct");
+    assert(refused_fv("7", "invalid type: integer, expected struct FieldVector") == 1 &&
+      refused_fv("9223372036854775808", "invalid type: integer, expected struct FieldVector") == 1,
+      "an integer, one past i64 too");
     assert(refused_fv("{\"x\":1,\"y\":2,\"z\":1e400}", "number out of range") == 1, "an overflow, as serde_json");
     assert(refused_fv("{\"x\":1,\"y\":2,\"z\":3,\"x\":4}", "duplicate key at byte 19") == 1, "a repeated field");
     assert(refused_fv("{\"x\":1,\"y\":2,\"z\":3,\"w\":{\"a\":1,\"a\":1}}", "duplicate key at byte 30") == 1,
@@ -583,7 +627,7 @@ fn main(): i64 {
     var t9, v9 = BjFieldVector_from_json("{\"x\":1,\"y\":2,\"z\":3,\"w\":\"\\ud800\"}", 34, &v);
     assert(is_err_result(t9) == 1 && v9 == BJ_ERR_DESERIALIZE, "a lone surrogate in an unknown value (row 12)");
     assert(refused_fv("{\"x\":1,\"y\":2,\"z\":3,\"w\":\"a\tb\"}",
-        "a control character (U+0000..U+001F) in a string at byte 25") == 1, "a raw control character (RFC 8259 §7)");
+        "control character in string at byte 25") == 1, "a raw control character (RFC 8259 §7)");
     assert(read_fv("{\"x\":1,\"y\":2,\"z\":3,\"w\":\"\xc3\xa9\xf0\x9f\x98\x80\"}", &v) == 1, "é and 😀");
     var utf8_bad = 0;
     var bads: i64[6];
@@ -596,8 +640,8 @@ fn main(): i64 {
     for (var k2 = 0; k2 < 6; k2 = k2 + 1) {
         var b2 = bads[k2];
         var tb, vb = BjFieldVector_from_json(b2, strlen(b2), &v);
-        var at = "invalid UTF-8 in a string at byte 6";
-        if (k2 == 5) { at = "invalid UTF-8 in a string at byte 2"; }
+        var at = "invalid UTF-8 in string at byte 6";
+        if (k2 == 5) { at = "invalid UTF-8 in string at byte 2"; }
         if (is_err_result(tb) != 1 || reason_is(at) != 1) { utf8_bad = utf8_bad + 1; }
     }
     assert_eq(utf8_bad, 0,
@@ -698,6 +742,7 @@ fn main(): i64 {
       "four threads reading at once, 16,000 reads, each its own answer and its own reason");
 
     cyrius_rf_json();
+    cyrius_json_refused_allocations();
     cyrius_fdtd_json();
     cyrius_fdtd2d_json();
     cyrius_audit_201();

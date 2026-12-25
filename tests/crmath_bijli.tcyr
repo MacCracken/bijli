@@ -1,13 +1,16 @@
-# crmath_bijli.tcyr — Cyrius-only tests of bijli's own correctly rounded functions: tan, sinh and cosh
-# (src/crmath.cyr's bijli sections, M1 parts 1c and 2d) and asin (src/crmath_k.cyr, M1 part 1b).
+# crmath_bijli.tcyr — Cyrius-only tests of the correctly rounded tan, asin and acos (the stdlib's ganita, through
+# src/mathx.cyr), of bijli's own sinh and cosh (src/crmath.cyr, M1 part 2d), and of the maths layer's max, min and
+# tables. tests/crmath.tcyr has the other functions.
 #
 # Against the oracle, the golden math rows gate them at 0 ulp (tests/parity.tcyr, with the corrected oracle where
 # glibc misrounds), and scripts/oracle/cr_verify.py checks them against MPFR beyond the corpus. These check what
-# neither says directly: the IEEE special cases and thresholds, odd symmetry, that the fast and slow paths agree
-# wherever both run, and that phase 1 decides ordinary arguments. Every expected word is MPFR 4.2.2's correctly
-# rounded value. tests/crmath.tcyr (impetus's copy) covers the functions bijli shares with impetus.
+# neither says directly: the IEEE special cases and thresholds, odd symmetry, that ganita's values are the 364-bit
+# fixed point's (tests/fixed.cyr), that sinh's and cosh's fast and slow paths agree wherever both run, and that their
+# phase 1 decides ordinary arguments. Every expected word is MPFR 4.2.2's correctly rounded value.
 
 include "tests/lib.cyr"
+include "tests/fixed.cyr"
+include "tests/rounding_data.cyr"
 
 # 1 when a and b have the same bits.
 fn same(a: f64, b: f64): i64 {
@@ -40,14 +43,29 @@ fn uniform(lo: f64, hi: f64): f64 {
 fn tan_is(x: f64, w, neg): i64 {
     var want: f64 = _bj_cr_from_word(w);
     if (neg == 1) { want = -want; }
-    var t: f64 = _bj_cr_tan(x);
-    var tn: f64 = _bj_cr_tan(-x);
+    var t: f64 = _bj_tan(x);
+    var tn: f64 = _bj_tan(-x);
     var nwant: f64 = -want;
     if (same(t, want) == 1 && same(tn, nwant) == 1) { return 1; }
     return 0;
 }
 
-# Runs the tests of bijli's correctly rounded functions.
+# The rows of the table t (n pairs: x, f x) where tan (fid 0), asin (1) or acos (2) differs in any bit.
+#must_use
+fn hard1(fid, t, n): i64 {
+    var bad = 0;
+    for (var k = 0; k < n; k = k + 1) {
+        var x: f64 = _bj_cr_from_word(load64(t + 16 * k));
+        var r: f64 = 0.0;
+        if (fid == 0) { r = _bj_tan(x); }
+        if (fid == 1) { r = _bj_asin(x); }
+        if (fid == 2) { r = _bj_acos(x); }
+        if (_bj_cr_word(r) != load64(t + 16 * k + 8)) { bad = bad + 1; }
+    }
+    return bad;
+}
+
+# Runs the tests.
 fn main() {
     alloc_init();
     var zero: f64 = 0.0;
@@ -58,22 +76,48 @@ fn main() {
     var tiny: f64 = _bj_cr_from_word(1);
 
     test_group("tan_specials");
-    var t: f64 = _bj_cr_tan(nan);
+    var t: f64 = _bj_tan(nan);
     assert(t != t, "tan(NaN) is NaN");
-    t = _bj_cr_tan(inf);
+    t = _bj_tan(inf);
     assert(t != t, "tan(+inf) is NaN");
-    t = _bj_cr_tan(ninf);
+    t = _bj_tan(ninf);
     assert(t != t, "tan(-inf) is NaN");
-    t = _bj_cr_tan(zero);
+    t = _bj_tan(zero);
     assert(same(t, zero) == 1, "tan(+0) = +0");
-    t = _bj_cr_tan(nzero);
+    t = _bj_tan(nzero);
     assert(same(t, nzero) == 1, "tan(-0) = -0");
-    t = _bj_cr_tan(tiny);
+    t = _bj_tan(tiny);
     assert(same(t, tiny) == 1, "tan of the smallest subnormal is itself");
     var below: f64 = _bj_cr_from_word(4485585228861014015);
-    assert(tan_is(below, 4485585228861014015, 0) == 1, "tan x = x just below 2^-27 (the shortcut)");
+    assert(tan_is(below, 4485585228861014015, 0) == 1, "tan x = x just below 2^-27");
     var at27: f64 = _bj_cr_from_word(4485585228861014016);
-    assert(tan_is(at27, 4485585228861014016, 0) == 1, "tan(2^-27) = 2^-27, through phase 1");
+    assert(tan_is(at27, 4485585228861014016, 0) == 1, "tan(2^-27) = 2^-27");
+
+    test_group("nan_bits");
+    # As tests/crmath.tcyr's group of that name: the functions tested here (ADR 0002 row 50).
+    var qnan = 0x7FF8000000000000;
+    var nb = 0;
+    t = _bj_tan(inf);
+    if (_bj_cr_word(t) != qnan) { nb = nb + 1; }
+    t = _bj_asin(2.0);
+    if (_bj_cr_word(t) != qnan) { nb = nb + 1; }
+    t = _bj_acos(-2.0);
+    if (_bj_cr_word(t) != qnan) { nb = nb + 1; }
+    assert_eq(nb, 0, "tan, asin and acos of an invalid argument: +NaN");
+    var snan: f64 = _bj_cr_from_word(0xFFF0000000000123);
+    var quieted = 0xFFF8000000000123;
+    nb = 0;
+    t = _bj_tan(snan);
+    if (_bj_cr_word(t) != quieted) { nb = nb + 1; }
+    t = _bj_asin(snan);
+    if (_bj_cr_word(t) != quieted) { nb = nb + 1; }
+    t = _bj_acos(snan);
+    if (_bj_cr_word(t) != quieted) { nb = nb + 1; }
+    assert_eq(nb, 0, "tan, asin and acos: a signaling NaN comes back quiet, its sign and payload kept");
+    t = _bj_sinh(snan);
+    assert_eq(_bj_cr_word(t), quieted, "sinh: the same");
+    t = _bj_cosh(snan);
+    assert_eq(_bj_cr_word(t), quieted, "cosh: the same");
 
     test_group("tan_values");
     assert(tan_is(0.7853981633974483, 4607182418800017407, 0) == 1, "tan(fl(pi/4)) = 0.9999999999999999");
@@ -81,9 +125,9 @@ fn main() {
     assert(tan_is(1.5707963267948966, 4849535219099880885, 0) == 1, "tan(fl(pi/2)) = 1.633123935319537e16");
     assert(tan_is(3.141592653589793, 4368955796522032135, 1) == 1, "tan(fl(pi)) = -1.2246467991473532e-16");
     assert(tan_is(355.0, 4539518267885800470, 0) == 1, "tan(355) = 3.0144353373184265e-05 (355 ~ 113 pi)");
-    assert(tan_is(1048576.0, 4599979717162508399, 0) == 1, "tan(2^20) = 0.350169740126609, the last phase-1 x");
+    assert(tan_is(1048576.0, 4599979717162508399, 0) == 1, "tan(2^20) = 0.350169740126609");
     var big: f64 = _bj_cr_pow2(1023);
-    assert(tan_is(big, 4604313154288943779, 1) == 1, "tan(2^1023) = -0.6814476476066215 (the slow path)");
+    assert(tan_is(big, 4604313154288943779, 1) == 1, "tan(2^1023) = -0.6814476476066215");
 
     test_group("tan_reduction_extremes");
     # The double closest to a multiple of π/2 (6381956970095103·2^797): |tan| is about 2.1e18.
@@ -92,16 +136,17 @@ fn main() {
     var hard: f64 = m * p797;
     assert(tan_is(hard, 4881228724102977078, 1) == 1, "tan(6381956970095103*2^797) = -2.133485385753704e18");
 
-    test_group("tan_fast_and_slow_agree");
-    # Every argument where the fast path runs: its answer is the slow path's, on ordinary arguments and on the
-    # doubles next to k·π/2, where tan is near a zero or a pole.
+    test_group("tan_fixed_point_agrees");
+    # On ordinary arguments, on the doubles next to k·π/2, where tan is near a zero or a pole, and in every binade.
     var bad = 0;
     for (var i = 0; i < 300; i = i + 1) {
         var x: f64 = uniform(-1000.0, 1000.0);
-        var a: f64 = _bj_cr_tan(x);
-        var b: f64 = _bj_cr_tan_slow(x);
+        var a: f64 = _bj_tan(x);
+        var b: f64 = _fx_tan(x);
         if (same(a, b) == 0) { bad = bad + 1; }
     }
+    assert_eq(bad, 0, "tan is the fixed point's on 300 arguments");
+    bad = 0;
     var pio2: f64 = 1.5707963267948966;
     for (var k = 1; k <= 40; k = k + 1) {
         var kf: f64 = f64_from(k);
@@ -109,27 +154,20 @@ fn main() {
         var cw = _bj_cr_word(c);
         for (var d = 0 - 2; d <= 2; d = d + 1) {
             var y: f64 = _bj_cr_from_word(cw + d);
-            var ya: f64 = _bj_cr_tan(y);
-            var yb: f64 = _bj_cr_tan_slow(y);
+            var ya: f64 = _bj_tan(y);
+            var yb: f64 = _fx_tan(y);
             if (same(ya, yb) == 0) { bad = bad + 1; }
         }
     }
-    assert_eq(bad, 0, "fast = slow on 300 arguments and 200 next to k*pi/2");
-
-    test_group("tan_fast_path_decides");
-    var before = _bj_cr_tan_slow_calls;
-    var before2 = _bj_cr_tan_phase2_calls;
-    var keep = 0;
-    for (var i = 0; i < 4000; i = i + 1) {
-        var x2: f64 = uniform(-100000.0, 100000.0);
-        var r: f64 = _bj_cr_tan(x2);
-        keep = keep + _bj_cr_word(r);
+    for (var i = 0; i < 300; i = i + 1) {
+        var bx: f64 = uniform(1.0, 2.0);
+        bx = bx * _bj_cr_pow2(i * 1049 / 299 - 26);
+        var ba: f64 = _bj_tan(bx);
+        var bb: f64 = _fx_tan(bx);
+        if (same(ba, bb) == 0) { bad = bad + 1; }
     }
-    if (keep == 1) { bad = bad + 1; }
-    var slow = _bj_cr_tan_slow_calls - before;
-    assert(slow < 5, "at most a handful of 4,000 ordinary results need the slow path");
-    var p2 = _bj_cr_tan_phase2_calls - before2;
-    assert(p2 < 100, "phase 1 decides over 97.5% of them (its 2^-60 bound fails about 1.1% of the time)");
+    assert_eq(bad, 0, "and on 200 next to k*pi/2 and 300 from 2^-26 to 2^1023");
+    assert_eq(hard1(0, &_T_RN_TAN, _T_RN_TAN_N), 0, "tan at the arguments hardest to round: MPFR's results");
 
     test_group("sinh_cosh_specials");
     var hs: f64 = _bj_cr_sinh(nan);
@@ -219,54 +257,71 @@ fn main() {
     assert(_bj_cr_hyp_phase2_calls - hb2 < 200, "phase 1 decides over 97.5 % of them");
 
     test_group("asin_specials");
-    var s: f64 = _bj_k_cr_asin(nan);
+    var s: f64 = _bj_asin(nan);
     assert(s != s, "asin(NaN) is NaN");
-    s = _bj_k_cr_asin(inf);
+    s = _bj_asin(inf);
     assert(s != s, "asin(+inf) is NaN");
-    s = _bj_k_cr_asin(2.0);
+    s = _bj_asin(2.0);
     assert(s != s, "asin(2) is NaN");
     var past: f64 = _bj_cr_from_word(4607182418800017409);
-    s = _bj_k_cr_asin(-past);
+    s = _bj_asin(-past);
     assert(s != s, "asin(-1.0000000000000002) is NaN");
-    s = _bj_k_cr_asin(zero);
+    s = _bj_asin(zero);
     assert(same(s, zero) == 1, "asin(+0) = +0");
-    s = _bj_k_cr_asin(nzero);
+    s = _bj_asin(nzero);
     assert(same(s, nzero) == 1, "asin(-0) = -0");
-    s = _bj_k_cr_asin(tiny);
+    s = _bj_asin(tiny);
     assert(same(s, tiny) == 1, "asin of the smallest subnormal is itself");
-    s = _bj_k_cr_asin(1.0);
+    s = _bj_asin(1.0);
     assert_eq(_bj_cr_word(s), 4609753056924675352, "asin(1) = pi/2 rounded (0x3FF921FB54442D18)");
-    s = _bj_k_cr_asin(-1.0);
+    s = _bj_asin(-1.0);
     var hp: f64 = _bj_cr_from_word(4609753056924675352);
     var nhp: f64 = -hp;
     assert(same(s, nhp) == 1, "asin(-1) = -pi/2 rounded");
     var t26: f64 = _bj_cr_from_word(4490088828488384512);
-    s = _bj_k_cr_asin(t26);
+    s = _bj_asin(t26);
     assert(same(s, t26) == 1, "asin(2^-26) = 2^-26, through the core");
 
     test_group("asin_values");
-    s = _bj_k_cr_asin(0.5);
+    s = _bj_asin(0.5);
     assert_eq(_bj_cr_word(s), 4602891378046628710, "asin(0.5) = 0.5235987755982989 (pi/6)");
-    s = _bj_k_cr_asin(0.7);
+    s = _bj_asin(0.7);
     assert_eq(_bj_cr_word(s), 4605159379298876821, "asin(0.7), the |x| <= s octant's far side");
-    var n99: f64 = _bj_k_cr_asin(-0.99);
+    var n99: f64 = _bj_asin(-0.99);
     var p99: f64 = _bj_cr_from_word(4609115619805353245);
     var np99: f64 = -p99;
     assert(same(n99, np99) == 1, "asin(-0.99), the other octant, negated");
 
-    test_group("asin_fast_and_accurate_agree");
-    # Every argument where the fast core decides: its answer is the accurate path's.
+    test_group("asin_acos_fixed_point_agrees");
+    # y is asin x rounded when |x| lies between the sines of the midpoints either side of |y|, in fixed point; acos
+    # through the cosines. A quarter of the arguments are within 2^-1 to 2^-50 of ±1.
     var abad = 0;
-    for (var i = 0; i < 2000; i = i + 1) {
+    var cbad = 0;
+    for (var i = 0; i < 1000; i = i + 1) {
         var ax: f64 = uniform(-1.0, 1.0);
-        var fa: f64 = _bj_k_cr_asin(ax);
-        var fb: f64 = _bj_k_cr_asin_acc(ax);
-        if (same(fa, fb) == 0) { abad = abad + 1; }
-        var nfa: f64 = _bj_k_cr_asin(-ax);
+        if ((i & 3) == 3) {
+            var near: f64 = uniform(0.5, 1.0) * _bj_cr_pow2(0 - i / 20);
+            ax = 1.0 - near;
+            if ((i & 4) == 4) { ax = -ax; }
+        }
+        var fa: f64 = _bj_asin(ax);
+        if (_fx_asin_is(ax, fa) == 0) { abad = abad + 1; }
+        var nfa: f64 = _bj_asin(-ax);
         var mfa: f64 = -fa;
         if (same(nfa, mfa) == 0) { abad = abad + 1; }
+        var fc: f64 = _bj_acos(ax);
+        if (_fx_acos_is(ax, fc) == 0) { cbad = cbad + 1; }
     }
-    assert_eq(abad, 0, "fast = accurate, and asin odd, on 2,000 arguments");
+    assert_eq(abad, 0, "asin is the fixed point's, and odd, on 1,000 arguments");
+    assert_eq(cbad, 0, "acos is the fixed point's on the same");
+    assert_eq(hard1(1, &_T_RN_ASIN, _T_RN_ASIN_N), 0, "asin at the arguments hardest to round: MPFR's results");
+    assert_eq(hard1(2, &_T_RN_ACOS, _T_RN_ACOS_N), 0, "acos at them");
+    s = _bj_acos(1.0);
+    var ac2: f64 = _bj_acos(-1.0);
+    var ac3: f64 = _bj_acos(nzero);
+    var ac4: f64 = _bj_acos(-past);
+    assert(same(s, zero) == 1 && _bj_cr_word(ac2) == 0x400921FB54442D18 && _bj_cr_word(ac3) == 0x3FF921FB54442D18
+      && _bj_cr_word(ac4) == 0x7FF8000000000000, "acos 1 = +0, acos -1 = pi, acos -0 = pi/2, past -1: +NaN");
 
     # src/mathx.cyr's max and min order −0 < +0 (IEEE 754-2019, ADR 0002 row 47, M7 part 2b): +0 and −0 in either
     # order, NaN ignored, other ties as they are.
@@ -296,23 +351,30 @@ fn main() {
     assert(_bj_k_bits(ws) == 0, "the unbounded-exponent max: +0 over -0 too");
 
     test_group("cyrius_audit_201_tables (2.0.1 bite 3, H23)");
-    # The series coefficients are generated data now (scripts/oracle/crtables.py's odd_inv replays the division on
-    # IEEE doubles), where they were filled on first use: each must equal _bj_cr_dd_div_d(1, 0, 2k + 1), bit for bit.
-    var odd_same = 0;
-    for (var k = 0; k < 25; k = k + 1) {
-        var den: f64 = f64_from(2 * k + 1);
-        var oh, ol = _bj_cr_dd_div_d(1.0, 0.0, den);
-        var ohf: f64 = oh;
-        var olf: f64 = ol;
-        var wh = load64(&_bj_cr_odd_inv + k * 16);
-        var wl = load64(&_bj_cr_odd_inv + k * 16 + 8);
-        if (_bj_bits(ohf) == wh && _bj_bits(olf) == wl) { odd_same = odd_same + 1; }
+    # The tables are generated data (scripts/oracle/crtables.py), there before any call. The 2^(j/64) of sinh's and
+    # cosh's exp phases, each hi + lo, against the fixed point: hi is the double nearest, and lo what is left, rounded.
+    var exp_same = 0;
+    for (var k = 0; k < 64; k = k + 1) {
+        var T2[112];
+        var H2[112];
+        var L2[112];
+        _bj_cr_mul_small(&T2, &_bj_cr_ln2, k);
+        _bj_cr_div_small(&T2, &T2, 64);
+        var e2 = _bj_cr_exp_fx_parts(&H2, &T2, 0, 0.0);
+        var hw = load64(&_bj_cr_exp2t + k * 16);
+        var hi: f64 = _bj_from_bits(hw);
+        var hr: f64 = _bj_cr_round(&H2, e2, 0);
+        _bj_cr_set(&L2, hi);
+        var ls = _bj_cr_sadd(&T2, &H2, 0, &L2, 1);
+        var lr: f64 = _bj_cr_round(&T2, 0, ls);
+        var lo2: f64 = _bj_from_bits(load64(&_bj_cr_exp2t + k * 16 + 8));
+        if (_bj_bits(hr) == hw && e2 == 0 && lr == lo2) { exp_same = exp_same + 1; }
     }
-    assert(odd_same == 25, "all 25 double-double coefficients equal the division's");
-    var c0: f64 = _bj_from_bits(load64(&_bj_cr_sct + 16));
+    assert_eq(exp_same, 64, "all 64 double-double powers 2^(j/64) are the fixed point's");
     var e0: f64 = _bj_from_bits(load64(&_bj_cr_exp2t));
-    assert(c0 == 1.0 && e0 == 1.0 && load64(&_bj_cr_2opi) == 0xA2F9836,
-      "the other tables are there before any call: cos 0 = 2^0 = 1, 2/π's first chunk");
+    var pio2r: f64 = _bj_cr_round(&_bj_cr_pio2, 0, 0);
+    assert(e0 == 1.0 && _bj_bits(pio2r) == 0x3FF921FB54442D18 && load64(&_bj_ux_2opi) == 0xA2F9836,
+      "the other tables are there before any call: 2^0 = 1, pi/2, 2/pi's first chunk");
 
     test_group("cyrius_audit_201_angle_range (2.0.1 bite 5, H33)");
     # The 53-bit sine and cosine past DBL_MAX read 2/π up to 2^4452; past it they are NaN, where they read off the end.

@@ -7,11 +7,9 @@
 # - the predicates and copysign have no public stdlib counterpart;
 # - to_radians and to_degrees are one multiply by Rust's folded constant;
 # - powi is compiler-rt's `__powidf2`, which Rust calls for bijli's run-time exponents.
-# - exp, sin, cos, sin_cos, hypot, pow, atan2 and atan are correctly rounded (src/crmath.cyr, impetus's ADR 0011
-#   adopted by bijli's ADR 0001), and so are tan (bijli's, on impetus's sin and cos), acos, log10 (kimiya's) and
-#   asin (src/crmath_k.cyr): the same bits on every target, matching the corrected oracle. cbrt is ganita's,
-#   already correctly rounded.
-# One helper is no std method: _bj_zero, which empties a constructor's `out` (ADR 0002 row 48) a word at a time.
+# - exp, exp_m1, ln, log10, sin, cos, sin_cos, tan, asin, acos, atan, atan2, hypot and pow are the stdlib's correctly
+#   rounded functions (ganita's `_cr` tier, bijli's ADR 0001 as amended for 2.1.0), and sinh and cosh, which ganita does
+#   not have, are bijli's own (src/crmath.cyr): the same bits on every target, matching the corrected oracle.
 # Adapted from impetus's src/mathx.cyr (its `_im_` helpers).
 
 # `std::f64::consts::PI`, the double nearest π (0x400921FB54442D18). Rust folds `4.0 * PI * EPSILON_0` and the like at
@@ -152,32 +150,31 @@ fn _bj_powi(x: f64, n): f64 {
     return mul;
 }
 
-# e^x, correctly rounded (src/crmath.cyr). Stands for `f64::exp`.
+# e^x, correctly rounded. Stands for `f64::exp`.
 #must_use
 fn _bj_exp(x: f64): f64 {
-    var r: f64 = _bj_cr_exp(x);
+    var r: f64 = ganita_f64_exp_cr(x);
     return r;
 }
 
-# e^x − 1, correctly rounded (src/crmath_kx.cyr, kimiya's; M2's range-edge Part, ADR 0002 row 29). Stands for
-# `f64::exp_m1`.
+# e^x − 1, correctly rounded (ADR 0002 row 29). Stands for `f64::exp_m1`.
 #must_use
 fn _bj_expm1(x: f64): f64 {
-    var r: f64 = _bj_k_cr_expm1(x);
+    var r: f64 = ganita_f64_expm1_cr(x);
     return r;
 }
 
 # √(x² + y²), correctly rounded. Stands for `f64::hypot`.
 #must_use
 fn _bj_hypot(x: f64, y: f64): f64 {
-    var r: f64 = _bj_cr_hypot(x, y);
+    var r: f64 = ganita_f64_hypot_cr(x, y);
     return r;
 }
 
 # x^y, correctly rounded. Stands for `f64::powf`.
 #must_use
 fn _bj_powf(x: f64, y: f64): f64 {
-    var r: f64 = _bj_cr_pow(x, y);
+    var r: f64 = ganita_f64_pow_cr(x, y);
     return r;
 }
 
@@ -185,7 +182,7 @@ fn _bj_powf(x: f64, y: f64): f64 {
 # bind each to an f64 local.
 #must_use
 fn _bj_sin_cos(x: f64): (f64, f64) {
-    var s, c = _bj_cr_sin_cos(x);
+    var s, c = ganita_f64_sincos_cr(x);
     var sv: f64 = s;
     var cv: f64 = c;
     return (sv, cv);
@@ -194,14 +191,14 @@ fn _bj_sin_cos(x: f64): (f64, f64) {
 # sin x, correctly rounded. Stands for `f64::sin`.
 #must_use
 fn _bj_sin(x: f64): f64 {
-    var r: f64 = _bj_cr_sin(x);
+    var r: f64 = ganita_f64_sin_cr(x);
     return r;
 }
 
 # cos x, correctly rounded. Stands for `f64::cos`.
 #must_use
 fn _bj_cos(x: f64): f64 {
-    var r: f64 = _bj_cr_cos(x);
+    var r: f64 = ganita_f64_cos_cr(x);
     return r;
 }
 
@@ -209,80 +206,62 @@ fn _bj_cos(x: f64): f64 {
 # `y.atan2(x)`.
 #must_use
 fn _bj_atan2(y: f64, x: f64): f64 {
-    var r: f64 = _bj_cr_atan2(y, x);
+    var r: f64 = ganita_f64_atan2_cr(y, x);
     return r;
 }
 
-# atan x, correctly rounded: atan2(x, 1) is the same real number, so its correctly rounded value is atan's. The
-# specials agree too: atan(±0) = ±0 (atan2(±0, 1)), atan(±∞) = ±π/2, atan(NaN) = NaN. Stands for `f64::atan`.
+# atan x, correctly rounded: atan(±0) = ±0, atan(±∞) = ±π/2. Stands for `f64::atan`.
 #must_use
 fn _bj_atan(x: f64): f64 {
-    var r: f64 = _bj_cr_atan2(x, 1.0);
+    var r: f64 = ganita_f64_atan_cr(x);
     return r;
 }
 
-# tan x, correctly rounded (src/crmath.cyr's tan section, bijli's). Stands for `f64::tan`.
+# tan x, correctly rounded. Stands for `f64::tan`.
 #must_use
 fn _bj_tan(x: f64): f64 {
-    var r: f64 = _bj_cr_tan(x);
+    var r: f64 = ganita_f64_tan_cr(x);
     return r;
 }
 
-# acos x, correctly rounded (src/crmath_k.cyr, kimiya's). Stands for `f64::acos`.
+# acos x, correctly rounded. Stands for `f64::acos`.
 #must_use
 fn _bj_acos(x: f64): f64 {
-    var r: f64 = _bj_k_cr_acos(x);
+    var r: f64 = ganita_f64_acos_cr(x);
     return r;
 }
 
-# asin x, correctly rounded (src/crmath_k.cyr). Stands for `f64::asin`.
+# asin x, correctly rounded. Stands for `f64::asin`.
 #must_use
 fn _bj_asin(x: f64): f64 {
-    var r: f64 = _bj_k_cr_asin(x);
+    var r: f64 = ganita_f64_asin_cr(x);
     return r;
 }
 
-# sinh x, correctly rounded (src/crmath.cyr's sinh and cosh section, bijli's). Stands for `f64::sinh`.
+# sinh x, correctly rounded (src/crmath.cyr). Stands for `f64::sinh`.
 #must_use
 fn _bj_sinh(x: f64): f64 {
     var r: f64 = _bj_cr_sinh(x);
     return r;
 }
 
-# cosh x, correctly rounded (src/crmath.cyr's sinh and cosh section, bijli's). Stands for `f64::cosh`.
+# cosh x, correctly rounded (src/crmath.cyr). Stands for `f64::cosh`.
 #must_use
 fn _bj_cosh(x: f64): f64 {
     var r: f64 = _bj_cr_cosh(x);
     return r;
 }
 
-# ln x, correctly rounded (src/crmath_k.cyr, kimiya's). Stands for `f64::ln`.
+# ln x, correctly rounded. Stands for `f64::ln`.
 #must_use
 fn _bj_ln(x: f64): f64 {
-    var r: f64 = _bj_k_cr_ln(x);
+    var r: f64 = ganita_f64_ln_cr(x);
     return r;
 }
 
-# log10 x, correctly rounded (src/crmath_k.cyr, kimiya's): log10(10^k) = k exactly for k = 0 … 22. Stands for
-# `f64::log10`.
+# log10 x, correctly rounded: log10(10^k) = k exactly for k = 0 … 22. Stands for `f64::log10`.
 #must_use
 fn _bj_log10(x: f64): f64 {
-    var r: f64 = _bj_k_cr_log10(x);
+    var r: f64 = ganita_f64_log10_cr(x);
     return r;
-}
-
-# Sets the n bytes at p to 0, as memset(p, 0, n) does: an owning constructor empties its `out` this way before it can
-# fail (ADR 0002 row 48). The stdlib's memset stores a byte at a time, about 1 ns a byte (64 ns for a BjMieResult);
-# this stores words, then the byte tail.
-fn _bj_zero(p, n): i64 {
-    var i = 0;
-    while (i + 8 <= n) {
-        store64(p + i, 0);
-        i = i + 8;
-    }
-    while (i < n) {
-        store8(p + i, 0);
-        i = i + 1;
-    }
-    return 0;
 }

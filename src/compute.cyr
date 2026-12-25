@@ -8,7 +8,7 @@
 # it made). Fields are 2D, row-major (index y·nx + x), in src/fdtd2d.cyr's TM Yee layout: E_z at (x, y), H_x at
 # (x, y + ½), H_y at (x + ½, y). A refused request returns an error value; nothing aborts.
 #
-# Cyrius refuses a generic impl header (`impl<B> T<B>`, cyrius 6.7.17; probe p20), so BjGpuFdtd2d<B>'s methods are
+# Cyrius refuses a generic impl header (`impl<B> T<B>`, still at 6.7.24; probe p20), so BjGpuFdtd2d<B>'s methods are
 # generic functions over a `*BjGpuFdtd2d<B>`: `BjGpuFdtd2d_step_once(&sim)` is Rust's `sim.step_once()`, the backend
 # inferred from the grid's type. The grid holds its backend by value, as Rust's (`backend: B`). With BjCpuBackend
 # its arithmetic is src/fdtd2d.cyr's TM update (the same row kernels, the same order), so its fields are BjFdtd2d's
@@ -70,8 +70,8 @@ public trait BjComputeBackend {
 }
 
 # backend.add_to_element(..) from any file: the trait's default, instantiated for a backend of another file, is private
-# to this one (cyrius 6.7.18, probe p20; to file upstream), so a backend defined elsewhere that inherits it reaches it
-# here. Public for tests/compute.tcyr and for consumers' backends.
+# to this one (still at cyrius 6.7.24, probe p20), so a backend defined elsewhere that inherits it reaches it here.
+# Public for tests/compute.tcyr and for consumers' backends.
 #must_use
 public fn _bj_compute_add_to_element<B: BjComputeBackend>(backend: *B, buffer, index, value: f64,
   scratch: *f64, n): Result {
@@ -333,7 +333,7 @@ fn _bj_cb_host(n, v: f64): i64 {
 # and the coefficients rounded once (ADR 0002 row 13, M6 part 4a). Mirrors `GpuFdtd2d::new`.
 #must_use
 public fn BjGpuFdtd2d_new<B: BjComputeBackend>(nx, ny, dx: f64, backend: B, out: *BjGpuFdtd2d<B>): Result {
-    _bj_zero(out, sizeof(BjGpuFdtd2d<B>));
+    memset(out, 0, sizeof(BjGpuFdtd2d<B>));
     if ((nx >= 0 && nx < 3) || (ny >= 0 && ny < 3)) {
         var mn = nx;
         if (_bj_fd2_uge(nx, ny) == 1) { mn = ny; }
@@ -400,7 +400,7 @@ public fn BjGpuFdtd2d_new<B: BjComputeBackend>(nx, ny, dx: f64, backend: B, out:
     cyr_munmap(vals, n * 8);
     if (failed == 1) {
         for (var j = 0; j < made; j = j + 1) { out.backend.free_buffer(bufs[j]); }
-        _bj_zero(out, sizeof(BjGpuFdtd2d<B>));
+        memset(out, 0, sizeof(BjGpuFdtd2d<B>));
         return Err(code);
     }
     out.nx = nx;

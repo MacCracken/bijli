@@ -5,9 +5,9 @@
 # 2026-11-06). Verb set 0 is f64v_sub alone, 1 f64v_sub then f64v_mul into dst, 2 the FDTD row d += k·(a − b): sub
 # and mul into a scratch row, then f64v_add into dst; 3 the same row with a scalar coefficient (f64v_scale, the TF/SF
 # grid's), 4 f64v_scale alone.
-# 6.7.18 (2026-11-15): every word equals the scalar loop's; f64v_sub and f64v_mul write one word past dst at every
-# odd count (2 lanes), f64v_add never, on x86_64 and aarch64 alike; f64v_scale (M5 part 1b) as sub and mul.
-# src/fdtd1d.cyr and src/fdtd_source.cyr run the packed verbs on a multiple of 4 and a scalar tail.
+# 6.7.24: every word equals the scalar loop's and none is written past dst, on x86_64 and aarch64 alike, so the grids'
+# kernels run the packed verbs on whole rows. Through 6.7.18 f64v_sub, f64v_mul and f64v_scale wrote one word past dst
+# at every odd count, and the kernels kept to a multiple of 4 with a scalar tail.
 #   cyrius build scripts/probes/p19_f64v_tail.cyr build/p19 && ./build/p19
 include "lib/syscalls.cyr"
 include "lib/string.cyr"
